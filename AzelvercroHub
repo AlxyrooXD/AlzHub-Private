@@ -1,0 +1,1162 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Cek parent GUI (PlayerGui untuk Studio, CoreGui/gethui untuk Executor)
+local parentGui
+pcall(function()
+    if gethui then
+        parentGui = gethui()
+    elseif syn and syn.protect_gui then
+        parentGui = game:GetService("CoreGui")
+    else
+        parentGui = LocalPlayer:WaitForChild("PlayerGui")
+    end
+end)
+if not parentGui then
+    parentGui = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Hapus GUI lama jika ada
+if parentGui:FindFirstChild("AlzHub_VioletGUI") then
+    parentGui.AlzHub_VioletGUI:Destroy()
+end
+
+-- Palette Warna
+local Theme = {
+    BgMain      = Color3.fromRGB(15, 16, 20),
+    BgSidebar   = Color3.fromRGB(18, 19, 24),
+    BgCard      = Color3.fromRGB(22, 23, 29),
+    BgInner     = Color3.fromRGB(27, 29, 37),
+    BgHover     = Color3.fromRGB(33, 35, 45),
+    Border      = Color3.fromRGB(40, 43, 54),
+    TextMain    = Color3.fromRGB(245, 246, 250),
+    TextMuted   = Color3.fromRGB(148, 152, 166),
+    Violet      = Color3.fromRGB(147, 51, 234),
+    VioletLight = Color3.fromRGB(168, 85, 247),
+    Green       = Color3.fromRGB(74, 222, 128),
+    Red         = Color3.fromRGB(239, 68, 68),
+}
+
+-- Helper Functions
+local function create(className, props, children)
+    local inst = Instance.new(className)
+    for k, v in pairs(props or {}) do
+        inst[k] = v
+    end
+    for _, child in ipairs(children or {}) do
+        child.Parent = inst
+    end
+    return inst
+end
+
+local function addCorner(parent, radius)
+    return create("UICorner", { CornerRadius = UDim.new(0, radius or 8), Parent = parent })
+end
+
+local function addStroke(parent, color, thickness)
+    return create("UIStroke", {
+        Color = color or Theme.Border,
+        Thickness = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Parent = parent
+    })
+end
+
+local function addPadding(parent, all)
+    return create("UIPadding", {
+        PaddingTop = UDim.new(0, all),
+        PaddingBottom = UDim.new(0, all),
+        PaddingLeft = UDim.new(0, all),
+        PaddingRight = UDim.new(0, all),
+        Parent = parent
+    })
+end
+
+-- Root ScreenGui
+local ScreenGui = create("ScreenGui", {
+    Name = "AlzHub_VioletGUI",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = parentGui
+})
+
+-- ==========================================
+-- FLOATING BUTTON (AZ)
+-- ==========================================
+local FloatingBtn = create("TextButton", {
+    Name = "FloatingToggle",
+    Parent = ScreenGui,
+    Size = UDim2.fromOffset(46, 46),
+    Position = UDim2.new(0, 14, 0.5, -23),
+    BackgroundColor3 = Theme.BgSidebar,
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 50
+})
+addCorner(FloatingBtn, 23)
+addStroke(FloatingBtn, Color3.fromRGB(220, 220, 230), 1.5)
+
+create("TextLabel", {
+    Parent = FloatingBtn,
+    Size = UDim2.new(1, 0, 0.45, 0),
+    Position = UDim2.new(0, 0, 0, 2),
+    BackgroundTransparency = 1,
+    Text = "♛",
+    TextColor3 = Theme.TextMain,
+    TextSize = 15,
+    Font = Enum.Font.GothamBold
+})
+create("TextLabel", {
+    Parent = FloatingBtn,
+    Size = UDim2.new(1, 0, 0.45, 0),
+    Position = UDim2.new(0, 0, 0.42, 0),
+    BackgroundTransparency = 1,
+    Text = "AZ",
+    TextColor3 = Theme.TextMain,
+    TextSize = 15,
+    Font = Enum.Font.GothamBlack
+})
+
+-- ==========================================
+-- MAIN WINDOW
+-- ==========================================
+local MainFrame = create("Frame", {
+    Name = "MainFrame",
+    Parent = ScreenGui,
+    Size = UDim2.fromOffset(760, 470),
+    Position = UDim2.new(0.5, -380, 0.5, -235),
+    BackgroundColor3 = Theme.BgMain,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Visible = true,
+    ZIndex = 10
+})
+addCorner(MainFrame, 12)
+addStroke(MainFrame, Theme.Border, 1.2)
+
+-- ==========================================
+-- LEFT SIDEBAR
+-- ==========================================
+local Sidebar = create("Frame", {
+    Name = "Sidebar",
+    Parent = MainFrame,
+    Size = UDim2.new(0, 195, 1, 0),
+    BackgroundColor3 = Theme.BgSidebar,
+    BorderSizePixel = 0,
+    ZIndex = 11
+})
+create("Frame", {
+    Parent = Sidebar,
+    Size = UDim2.new(0, 1, 1, 0),
+    Position = UDim2.new(1, -1, 0, 0),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 12
+})
+
+-- Logo Header
+local LogoBox = create("Frame", {
+    Parent = Sidebar,
+    Size = UDim2.fromOffset(36, 36),
+    Position = UDim2.fromOffset(14, 14),
+    BackgroundColor3 = Theme.BgMain,
+    ZIndex = 12
+})
+addCorner(LogoBox, 8)
+addStroke(LogoBox, Theme.TextMain, 1.2)
+create("TextLabel", {
+    Parent = LogoBox,
+    Size = UDim2.new(1, 0, 0.45, 0),
+    Position = UDim2.new(0, 0, -0.04, 0),
+    BackgroundTransparency = 1,
+    Text = "♛",
+    TextColor3 = Theme.TextMain,
+    TextSize = 12,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 13
+})
+create("TextLabel", {
+    Parent = LogoBox,
+    Size = UDim2.new(1, 0, 0.5, 0),
+    Position = UDim2.new(0, 0, 0.4, 0),
+    BackgroundTransparency = 1,
+    Text = "AZ",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.GothamBlack,
+    ZIndex = 13
+})
+create("TextLabel", {
+    Parent = Sidebar,
+    Position = UDim2.fromOffset(58, 21),
+    Size = UDim2.new(0, 120, 0, 24),
+    BackgroundTransparency = 1,
+    Text = "AlzHub",
+    TextColor3 = Theme.TextMain,
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 12
+})
+
+-- Search Bar
+local SearchBox = create("Frame", {
+    Parent = Sidebar,
+    Size = UDim2.new(1, -28, 0, 34),
+    Position = UDim2.fromOffset(14, 62),
+    BackgroundColor3 = Theme.BgMain,
+    ZIndex = 12
+})
+addCorner(SearchBox, 7)
+addStroke(SearchBox, Theme.Border, 1)
+
+create("TextLabel", {
+    Parent = SearchBox,
+    Size = UDim2.fromOffset(28, 34),
+    Position = UDim2.fromOffset(6, 0),
+    BackgroundTransparency = 1,
+    Text = "🔍",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 12,
+    ZIndex = 13
+})
+
+local SearchInput = create("TextBox", {
+    Parent = SearchBox,
+    Size = UDim2.new(1, -36, 1, 0),
+    Position = UDim2.fromOffset(32, 0),
+    BackgroundTransparency = 1,
+    PlaceholderText = "Search",
+    PlaceholderColor3 = Theme.TextMuted,
+    Text = "",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ClearTextOnFocus = false,
+    ZIndex = 13
+})
+
+-- Navigation Items
+local NavContainer = create("Frame", {
+    Parent = Sidebar,
+    Position = UDim2.fromOffset(0, 106),
+    Size = UDim2.new(1, 0, 1, -175),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+create("UIListLayout", {
+    Parent = NavContainer,
+    Padding = UDim.new(0, 4),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+
+local NavItems = {
+    { Name = "Info",       Icon = "ⓘ" },
+    { Name = "Exclusive",  Icon = "⌂" },
+    { Name = "Survivor",   Icon = "👤" },
+    { Name = "Killer",     Icon = "⚔" },
+    { Name = "ESP",        Icon = "◎" },
+    { Name = "Match Info", Icon = "▤" },
+    { Name = "Config",     Icon = "⚙" },
+}
+
+local Pages = {}
+local NavButtons = {}
+local ActiveTab = "Info"
+
+local ContentArea -- forward declaration
+
+local function SwitchTab(tabName)
+    ActiveTab = tabName
+    for name, btn in pairs(NavButtons) do
+        local active = (name == tabName)
+        btn.BackgroundTransparency = active and 0 or 1
+        btn.BackgroundColor3 = Theme.BgInner
+        btn.Indicator.Visible = active
+        btn.Label.TextColor3 = active and Theme.TextMain or Theme.TextMuted
+        btn.Icon.TextColor3 = active and Theme.TextMain or Theme.TextMuted
+    end
+    for name, page in pairs(Pages) do
+        page.Visible = (name == tabName)
+    end
+end
+
+for idx, item in ipairs(NavItems) do
+    local btn = create("TextButton", {
+        Parent = NavContainer,
+        Size = UDim2.new(1, -20, 0, 34),
+        Position = UDim2.fromOffset(10, 0),
+        BackgroundColor3 = Theme.BgInner,
+        BackgroundTransparency = 1,
+        Text = "",
+        AutoButtonColor = false,
+        LayoutOrder = idx,
+        ZIndex = 13
+    })
+    addCorner(btn, 7)
+
+    local indicator = create("Frame", {
+        Parent = btn,
+        Size = UDim2.fromOffset(3, 18),
+        Position = UDim2.fromOffset(0, 8),
+        BackgroundColor3 = Theme.TextMain,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 15
+    })
+    addCorner(indicator, 2)
+
+    local icon = create("TextLabel", {
+        Parent = btn,
+        Size = UDim2.fromOffset(28, 34),
+        Position = UDim2.fromOffset(10, 0),
+        BackgroundTransparency = 1,
+        Text = item.Icon,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 15,
+        Font = Enum.Font.GothamBold,
+        ZIndex = 14
+    })
+
+    local label = create("TextLabel", {
+        Parent = btn,
+        Size = UDim2.new(1, -42, 1, 0),
+        Position = UDim2.fromOffset(40, 0),
+        BackgroundTransparency = 1,
+        Text = item.Name,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 13,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 14
+    })
+
+    btn.Indicator = indicator
+    btn.Icon = icon
+    btn.Label = label
+    NavButtons[item.Name] = btn
+
+    btn.MouseEnter:Connect(function()
+        if ActiveTab ~= item.Name then
+            btn.BackgroundTransparency = 0.5
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        if ActiveTab ~= item.Name then
+            btn.BackgroundTransparency = 1
+        end
+    end)
+    btn.MouseButton1Click:Connect(function()
+        SwitchTab(item.Name)
+    end)
+end
+
+-- Filter Search
+SearchInput:GetPropertyChangedSignal("Text"):Connect(function()
+    local q = string.lower(SearchInput.Text)
+    for name, btn in pairs(NavButtons) do
+        btn.Visible = (q == "" or string.find(string.lower(name), q, 1, true) ~= nil)
+    end
+end)
+
+-- User Profile Footer
+local ProfileFrame = create("Frame", {
+    Parent = Sidebar,
+    Size = UDim2.new(1, -20, 0, 54),
+    Position = UDim2.new(0, 10, 1, -62),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+create("Frame", {
+    Parent = ProfileFrame,
+    Size = UDim2.new(1, 0, 0, 1),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 12
+})
+local AvatarCircle = create("Frame", {
+    Parent = ProfileFrame,
+    Size = UDim2.fromOffset(34, 34),
+    Position = UDim2.fromOffset(4, 12),
+    BackgroundColor3 = Color3.fromRGB(35, 30, 45),
+    ZIndex = 13
+})
+addCorner(AvatarCircle, 17)
+addStroke(AvatarCircle, Theme.Border, 1)
+create("TextLabel", {
+    Parent = AvatarCircle,
+    Size = UDim2.new(1, 0, 1, 0),
+    BackgroundTransparency = 1,
+    Text = "🧑",
+    TextSize = 18,
+    ZIndex = 14
+})
+create("TextLabel", {
+    Parent = ProfileFrame,
+    Position = UDim2.fromOffset(46, 13),
+    Size = UDim2.new(1, -50, 0, 16),
+    BackgroundTransparency = 1,
+    Text = LocalPlayer.DisplayName,
+    TextColor3 = Theme.TextMain,
+    TextSize = 12,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 13
+})
+create("TextLabel", {
+    Parent = ProfileFrame,
+    Position = UDim2.fromOffset(46, 28),
+    Size = UDim2.new(1, -50, 0, 14),
+    BackgroundTransparency = 1,
+    Text = "AlzHub User",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 13
+})
+
+-- ==========================================
+-- TOP BAR & WINDOW CONTROLS
+-- ==========================================
+local TopBar = create("Frame", {
+    Parent = MainFrame,
+    Size = UDim2.new(1, -195, 0, 44),
+    Position = UDim2.fromOffset(195, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+
+local PageTitle = create("TextLabel", {
+    Parent = TopBar,
+    Size = UDim2.fromOffset(160, 44),
+    Position = UDim2.fromOffset(16, 0),
+    BackgroundTransparency = 1,
+    Text = "Info",
+    TextColor3 = Theme.TextMain,
+    TextSize = 16,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 13
+})
+
+create("Frame", {
+    Parent = TopBar,
+    Size = UDim2.new(1, 0, 0, 1),
+    Position = UDim2.new(0, 0, 1, -1),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 12
+})
+
+-- Control Buttons (Lock, Minimize, Close)
+local function makeCtrlBtn(iconText, xOffset, clickCallback)
+    local b = create("TextButton", {
+        Parent = TopBar,
+        Size = UDim2.fromOffset(30, 28),
+        Position = UDim2.new(1, xOffset, 0.5, -14),
+        BackgroundColor3 = Theme.BgCard,
+        Text = iconText,
+        TextColor3 = Theme.TextMain,
+        TextSize = 14,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        ZIndex = 14
+    })
+    addCorner(b, 6)
+    addStroke(b, Theme.Border, 1)
+    b.MouseButton1Click:Connect(clickCallback)
+    return b
+end
+
+local isLocked = false
+local ctrlLock = makeCtrlBtn("🔓", -112, function() end)
+local ctrlMin  = makeCtrlBtn("—", -74, function() end)
+local ctrlClose= makeCtrlBtn("✕", -36, function() end)
+
+ctrlLock.MouseButton1Click:Connect(function()
+    isLocked = not isLocked
+    ctrlLock.Text = isLocked and "🔒" or "🔓"
+    ctrlLock.TextColor3 = isLocked and Theme.VioletLight or Theme.TextMain
+end)
+
+local minimized = false
+ctrlMin.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    MainFrame.Visible = not minimized
+end)
+
+ctrlClose.MouseButton1Click:Connect(function()
+    ScreenGui:Destroy()
+end)
+
+FloatingBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = not MainFrame.Visible
+    minimized = not MainFrame.Visible
+end)
+
+-- ==========================================
+-- MAIN CONTENT AREA
+-- ==========================================
+ContentArea = create("Frame", {
+    Parent = MainFrame,
+    Size = UDim2.new(1, -211, 1, -60),
+    Position = UDim2.fromOffset(203, 50),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+
+-- Function pembuat halaman
+local function createPage(name)
+    local p = create("Frame", {
+        Name = name .. "_Page",
+        Parent = ContentArea,
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Visible = false,
+        ZIndex = 12
+    })
+    Pages[name] = p
+    return p
+end
+
+-- ==========================================
+-- HALAMAN: INFO (UTAMA - SESUAI GAMBAR)
+-- ==========================================
+local InfoPage = createPage("Info")
+
+-- Kolom Kiri (Community + Tentang AlzHub)
+local LeftCol = create("Frame", {
+    Parent = InfoPage,
+    Size = UDim2.new(0, 355, 1, 0),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+
+-- Card: Community
+local CommCard = create("Frame", {
+    Parent = LeftCol,
+    Size = UDim2.new(1, 0, 0, 224),
+    BackgroundColor3 = Theme.BgCard,
+    BorderSizePixel = 0,
+    ZIndex = 13
+})
+addCorner(CommCard, 8)
+addStroke(CommCard, Theme.Border, 1)
+
+create("TextLabel", {
+    Parent = CommCard,
+    Position = UDim2.fromOffset(12, 8),
+    Size = UDim2.new(1, -24, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "👥  Community",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 14
+})
+
+-- Banner Gambar ALZ HUB (Dibuat procedural dengan nuansa ungu)
+local Banner = create("Frame", {
+    Parent = CommCard,
+    Size = UDim2.new(1, -20, 0, 112),
+    Position = UDim2.fromOffset(10, 32),
+    BackgroundColor3 = Color3.fromRGB(8, 7, 12),
+    ClipsDescendants = true,
+    ZIndex = 14
+})
+addCorner(Banner, 6)
+addStroke(Banner, Color3.fromRGB(45, 35, 65), 1)
+
+-- Efek Coretan Ungu (Brush Stroke)
+local function makeSlash(rot, pos, size, trans, color)
+    local f = create("Frame", {
+        Parent = Banner,
+        Size = size,
+        Position = pos,
+        BackgroundColor3 = color or Theme.Violet,
+        BorderSizePixel = 0,
+        Rotation = rot,
+        BackgroundTransparency = trans or 0,
+        ZIndex = 14
+    })
+    addCorner(f, 2)
+    return f
+end
+
+makeSlash(28, UDim2.new(0.04, 0, 0.15, 0), UDim2.new(0, 95, 0, 6), 0.1, Theme.Violet)
+makeSlash(28, UDim2.new(0.10, 0, 0.25, 0), UDim2.new(0, 60, 0, 3), 0.3, Theme.VioletLight)
+makeSlash(-30, UDim2.new(0.72, 0, 0.50, 0), UDim2.new(0, 110, 0, 7), 0.1, Theme.Violet)
+makeSlash(-30, UDim2.new(0.78, 0, 0.65, 0), UDim2.new(0, 75, 0, 4), 0.25, Theme.VioletLight)
+
+create("TextLabel", {
+    Parent = Banner,
+    Position = UDim2.new(0, 0, 0, 4),
+    Size = UDim2.new(1, 0, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "♛",
+    TextColor3 = Theme.TextMain,
+    TextSize = 20,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 15
+})
+
+create("TextLabel", {
+    Parent = Banner,
+    Position = UDim2.new(0, 0, 0, 20),
+    Size = UDim2.new(1, 0, 0, 44),
+    BackgroundTransparency = 1,
+    Text = "ALZ HUB",
+    TextColor3 = Theme.TextMain,
+    TextSize = 34,
+    Font = Enum.Font.GothamBlack,
+    ZIndex = 15
+})
+
+create("TextLabel", {
+    Parent = Banner,
+    Position = UDim2.new(0, 0, 0, 64),
+    Size = UDim2.new(1, 0, 0, 14),
+    BackgroundTransparency = 1,
+    Text = "ALZ HUB",
+    TextColor3 = Theme.TextMain,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 15
+})
+create("TextLabel", {
+    Parent = Banner,
+    Position = UDim2.new(0, 0, 0, 77),
+    Size = UDim2.new(1, 0, 0, 14),
+    BackgroundTransparency = 1,
+    Text = "VERSION : 1.0.0",
+    TextColor3 = Theme.TextMain,
+    TextSize = 10,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 15
+})
+create("TextLabel", {
+    Parent = Banner,
+    Position = UDim2.new(0, 0, 0, 90),
+    Size = UDim2.new(1, 0, 0, 14),
+    BackgroundTransparency = 1,
+    Text = "STATUS : UI SAJA",
+    TextColor3 = Theme.Green,
+    TextSize = 10,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 15
+})
+
+-- Tombol Discord & Channel
+local function makeLinkBtn(text, xPos, width)
+    local b = create("TextButton", {
+        Parent = CommCard,
+        Size = UDim2.new(0, width, 0, 32),
+        Position = UDim2.fromOffset(xPos, 152),
+        BackgroundColor3 = Theme.BgInner,
+        Text = text,
+        TextColor3 = Theme.TextMain,
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        ZIndex = 14
+    })
+    addCorner(b, 6)
+    addStroke(b, Theme.Border, 1)
+    b.MouseEnter:Connect(function() b.BackgroundColor3 = Theme.BgHover end)
+    b.MouseLeave:Connect(function() b.BackgroundColor3 = Theme.BgInner end)
+    return b
+end
+
+makeLinkBtn("🎮  DISCORD ALZ HUB", 10, 162)
+makeLinkBtn("▶  CHANNEL ALZ HUB", 182, 163)
+
+-- Divider "Terima kasih..."
+create("Frame", {
+    Parent = CommCard,
+    Size = UDim2.new(0, 62, 0, 1),
+    Position = UDim2.fromOffset(10, 202),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 14
+})
+create("TextLabel", {
+    Parent = CommCard,
+    Size = UDim2.new(1, -144, 0, 14),
+    Position = UDim2.fromOffset(72, 195),
+    BackgroundTransparency = 1,
+    Text = "Terima kasih sudah menggunakan AlzHub!",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    ZIndex = 14
+})
+create("Frame", {
+    Parent = CommCard,
+    Size = UDim2.new(0, 62, 0, 1),
+    Position = UDim2.new(1, -72, 0, 202),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 14
+})
+
+-- Card: Tentang AlzHub
+local AboutCard = create("Frame", {
+    Parent = LeftCol,
+    Size = UDim2.new(1, 0, 0, 104),
+    Position = UDim2.fromOffset(0, 236),
+    BackgroundColor3 = Theme.BgCard,
+    BorderSizePixel = 0,
+    ZIndex = 13
+})
+addCorner(AboutCard, 8)
+addStroke(AboutCard, Theme.Border, 1)
+
+create("TextLabel", {
+    Parent = AboutCard,
+    Position = UDim2.fromOffset(12, 10),
+    Size = UDim2.new(1, -24, 0, 18),
+    BackgroundTransparency = 1,
+    Text = "ⓘ  Tentang AlzHub",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 14
+})
+
+create("TextLabel", {
+    Parent = AboutCard,
+    Position = UDim2.fromOffset(12, 34),
+    Size = UDim2.new(1, -24, 0, 38),
+    BackgroundTransparency = 1,
+    Text = "AlzHub adalah UI Script sederhana dengan desain modern untuk pengalaman bermain Roblox yang lebih nyaman.",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    ZIndex = 14
+})
+
+create("Frame", {
+    Parent = AboutCard,
+    Size = UDim2.new(0, 120, 0, 1),
+    Position = UDim2.fromOffset(12, 86),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 14
+})
+create("TextLabel", {
+    Parent = AboutCard,
+    Size = UDim2.fromOffset(110, 14),
+    Position = UDim2.fromOffset(138, 79),
+    BackgroundTransparency = 1,
+    Text = "Enjoy Your Game!",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    Font = Enum.Font.GothamItalic,
+    ZIndex = 14
+})
+create("Frame", {
+    Parent = AboutCard,
+    Size = UDim2.new(0, 100, 0, 1),
+    Position = UDim2.new(1, -112, 0, 86),
+    BackgroundColor3 = Theme.Border,
+    BorderSizePixel = 0,
+    ZIndex = 14
+})
+
+-- ==========================================
+-- KOLOM KANAN (Info Detail + Pengaturan Cepat)
+-- ==========================================
+local RightCol = create("Frame", {
+    Parent = InfoPage,
+    Size = UDim2.new(0, 190, 1, 0),
+    Position = UDim2.new(1, -190, 0, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 12
+})
+
+-- Card: Info Detail
+local DetailCard = create("Frame", {
+    Parent = RightCol,
+    Size = UDim2.new(1, 0, 0, 130),
+    BackgroundColor3 = Theme.BgCard,
+    BorderSizePixel = 0,
+    ZIndex = 13
+})
+addCorner(DetailCard, 8)
+addStroke(DetailCard, Theme.Border, 1)
+
+create("TextLabel", {
+    Parent = DetailCard,
+    Position = UDim2.fromOffset(10, 8),
+    Size = UDim2.new(1, -20, 0, 18),
+    BackgroundTransparency = 1,
+    Text = "⌄  Info Detail",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 14
+})
+
+local function makeDetailRow(y, icon, label, valText)
+    create("TextLabel", {
+        Parent = DetailCard,
+        Position = UDim2.fromOffset(10, y),
+        Size = UDim2.fromOffset(22, 26),
+        BackgroundTransparency = 1,
+        Text = icon,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 13,
+        ZIndex = 14
+    })
+    create("TextLabel", {
+        Parent = DetailCard,
+        Position = UDim2.fromOffset(36, y),
+        Size = UDim2.fromOffset(80, 26),
+        BackgroundTransparency = 1,
+        Text = label,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 14
+    })
+    local val = create("TextLabel", {
+        Parent = DetailCard,
+        Position = UDim2.new(1, -75, 0, y),
+        Size = UDim2.fromOffset(65, 26),
+        BackgroundTransparency = 1,
+        Text = valText,
+        TextColor3 = Theme.TextMain,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        ZIndex = 14
+    })
+    return val
+end
+
+local ValPlayers = makeDetailRow(34, "👥", "Pemain", "0")
+local ValPing    = makeDetailRow(64, "📶", "Ping", "- ms")
+local ValDurasi  = makeDetailRow(94, "🕒", "Durasi", "00:00")
+
+-- Card: Pengaturan Cepat
+local QuickCard = create("Frame", {
+    Parent = RightCol,
+    Size = UDim2.new(1, 0, 0, 150),
+    Position = UDim2.fromOffset(0, 144),
+    BackgroundColor3 = Theme.BgCard,
+    BorderSizePixel = 0,
+    ZIndex = 13
+})
+addCorner(QuickCard, 8)
+addStroke(QuickCard, Theme.Border, 1)
+
+create("TextLabel", {
+    Parent = QuickCard,
+    Position = UDim2.fromOffset(10, 8),
+    Size = UDim2.new(1, -20, 0, 18),
+    BackgroundTransparency = 1,
+    Text = "⌄  Pengaturan Cepat",
+    TextColor3 = Theme.TextMain,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 14
+})
+
+-- Fungsi Toggle Switch
+local function createToggle(y, labelText, defaultState, callback)
+    create("TextLabel", {
+        Parent = QuickCard,
+        Position = UDim2.fromOffset(10, y),
+        Size = UDim2.new(1, -64, 0, 24),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = Theme.TextMain,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 14
+    })
+
+    local state = defaultState
+    local track = create("TextButton", {
+        Parent = QuickCard,
+        Size = UDim2.fromOffset(38, 20),
+        Position = UDim2.new(1, -48, 0, y + 2),
+        BackgroundColor3 = state and Theme.Violet or Theme.BgInner,
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 14
+    })
+    addCorner(track, 10)
+    addStroke(track, Theme.Border, 1)
+
+    local knob = create("Frame", {
+        Parent = track,
+        Size = UDim2.fromOffset(14, 14),
+        Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
+        BackgroundColor3 = Theme.TextMain,
+        ZIndex = 15
+    })
+    addCorner(knob, 7)
+
+    track.MouseButton1Click:Connect(function()
+        state = not state
+        TweenService:Create(track, TweenInfo.new(0.18), {
+            BackgroundColor3 = state and Theme.Violet or Theme.BgInner
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.18), {
+            Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3)
+        }):Play()
+        if callback then callback(state) end
+    end)
+    return track
+end
+
+local animMenuEnabled = true
+createToggle(34, "Mode Ringkas", false, function(v)
+    LeftCol.Visible = not v
+end)
+
+createToggle(64, "Animasi Menu", true, function(v)
+    animMenuEnabled = v
+end)
+
+-- Slider Transparansi
+create("TextLabel", {
+    Parent = QuickCard,
+    Position = UDim2.fromOffset(10, 98),
+    Size = UDim2.new(0, 85, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "Transparansi",
+    TextColor3 = Theme.TextMain,
+    TextSize = 12,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 14
+})
+
+local SliderTrack = create("Frame", {
+    Parent = QuickCard,
+    Size = UDim2.fromOffset(70, 5),
+    Position = UDim2.new(1, -126, 0, 106),
+    BackgroundColor3 = Theme.BgInner,
+    ZIndex = 14
+})
+addCorner(SliderTrack, 3)
+
+local SliderFill = create("Frame", {
+    Parent = SliderTrack,
+    Size = UDim2.new(0, 0, 1, 0),
+    BackgroundColor3 = Theme.Violet,
+    BorderSizePixel = 0,
+    ZIndex = 15
+})
+addCorner(SliderFill, 3)
+
+local SliderKnob = create("Frame", {
+    Parent = SliderTrack,
+    Size = UDim2.fromOffset(12, 12),
+    Position = UDim2.new(0, -6, 0.5, -6),
+    BackgroundColor3 = Theme.TextMain,
+    ZIndex = 16
+})
+addCorner(SliderKnob, 6)
+
+local SliderVal = create("TextLabel", {
+    Parent = QuickCard,
+    Position = UDim2.new(1, -48, 0, 98),
+    Size = UDim2.fromOffset(38, 22),
+    BackgroundTransparency = 1,
+    Text = "0%",
+    TextColor3 = Theme.TextMain,
+    TextSize = 12,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    ZIndex = 14
+})
+
+local draggingSlider = false
+local currentTrans = 0
+
+local function updateSlider(input)
+    local relX = math.clamp((input.Position.X - SliderTrack.AbsolutePosition.X) / SliderTrack.AbsoluteSize.X, 0, 1)
+    currentTrans = relX
+    SliderFill.Size = UDim2.new(relX, 0, 1, 0)
+    SliderKnob.Position = UDim2.new(relX, -6, 0.5, -6)
+    SliderVal.Text = math.floor(relX * 100) .. "%"
+    
+    -- Terapkan transparansi ke komponen utama (0% = solid, 100% = transparan)
+    local alpha = relX * 0.85
+    MainFrame.BackgroundTransparency = alpha
+    Sidebar.BackgroundTransparency = alpha
+    CommCard.BackgroundTransparency = alpha
+    AboutCard.BackgroundTransparency = alpha
+    DetailCard.BackgroundTransparency = alpha
+    QuickCard.BackgroundTransparency = alpha
+end
+
+SliderTrack.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingSlider = true
+        updateSlider(input)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        updateSlider(input)
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        draggingSlider = false
+    end
+end)
+
+-- ==========================================
+-- HALAMAN LAIN (PLACEHOLDER FUNGSIONAL)
+-- ==========================================
+local function createSubPage(title, desc)
+    local p = createPage(title)
+    local card = create("Frame", {
+        Parent = p,
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundColor3 = Theme.BgCard,
+        BorderSizePixel = 0,
+        ZIndex = 13
+    })
+    addCorner(card, 8)
+    addStroke(card, Theme.Border, 1)
+
+    create("TextLabel", {
+        Parent = card,
+        Position = UDim2.fromOffset(16, 16),
+        Size = UDim2.new(1, -32, 0, 24),
+        BackgroundTransparency = 1,
+        Text = title .. " Menu",
+        TextColor3 = Theme.TextMain,
+        TextSize = 16,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 14
+    })
+    create("TextLabel", {
+        Parent = card,
+        Position = UDim2.fromOffset(16, 46),
+        Size = UDim2.new(1, -32, 0, 20),
+        BackgroundTransparency = 1,
+        Text = desc,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 14
+    })
+
+    local toggleHolder = create("Frame", {
+        Parent = card,
+        Position = UDim2.fromOffset(16, 82),
+        Size = UDim2.new(1, -32, 0, 180),
+        BackgroundColor3 = Theme.BgInner,
+        ZIndex = 14
+    })
+    addCorner(toggleHolder, 6)
+    create("TextLabel", {
+        Parent = toggleHolder,
+        Position = UDim2.fromOffset(14, 12),
+        Size = UDim2.new(1, -28, 0, 24),
+        BackgroundTransparency = 1,
+        Text = "Fitur " .. title .. " siap dikonfigurasi di sini.",
+        TextColor3 = Theme.TextMain,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 15
+    })
+end
+
+createSubPage("Exclusive", "Kumpulan script eksklusif AlzHub Violet Edition.")
+createSubPage("Survivor", "Pengaturan otomatis untuk role Survivor.")
+createSubPage("Killer", "Pengaturan otomatis untuk role Killer.")
+createSubPage("ESP", "Visualisasi player, item, dan generator.")
+createSubPage("Match Info", "Informasi detail sesi pertandingan saat ini.")
+createSubPage("Config", "Simpan dan muat konfigurasi GUI AlzHub.")
+
+-- ==========================================
+-- WINDOW DRAGGING LOGIC
+-- ==========================================
+local dragging = false
+local dragStart, startPos
+
+TopBar.InputBegan:Connect(function(input)
+    if isLocked then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = MainFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and not isLocked then
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStart
+            MainFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+-- ==========================================
+-- UPDATE REAL-TIME (PEMAIN, PING, DURASI)
+-- ==========================================
+local startTime = tick()
+local uiTick = 0
+
+RunService.RenderStepped:Connect(function(dt)
+    uiTick = uiTick + dt
+    if uiTick >= 1 then
+        uiTick = 0
+        -- Update Pemain
+        ValPlayers.Text = tostring(#Players:GetPlayers())
+        -- Update Ping
+        pcall(function()
+            local pingItem = Stats.Network.ServerStatsItem["Data Ping"]
+            if pingItem then
+                ValPing.Text = tostring(math.floor(pingItem:GetValue())) .. " ms"
+            end
+        end)
+        -- Update Durasi
+        local elapsed = math.floor(tick() - startTime)
+        local mins = math.floor(elapsed / 60)
+        local secs = elapsed % 60
+        ValDurasi.Text = string.format("%02d:%02d", mins, secs)
+    end
+end)
+
+-- Inisialisasi awal
+SwitchTab("Info")
