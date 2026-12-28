@@ -1,4 +1,3 @@
---[[ AlzHub (GUI saja) - LocalScript, taruh di StarterPlayer > StarterPlayerScripts ]]
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
