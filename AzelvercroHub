@@ -3,10 +3,7 @@ local UIS = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
 local player = Players.LocalPlayer
 
-local LOGO_ID = "rbxassetid://138502760370186" -- logo AlzHub (AlzHub_logo.png)
-if LOGO_ID ~= "" and not LOGO_ID:find("^rbxasset") then
-	LOGO_ID = "rbxassetid://" .. LOGO_ID
-end
+local LOGO_ID = "rbxthumb://type=Asset&id=91854897550847&w=420&h=420"
 
 local BG, PANEL = Color3.fromRGB(10,10,11), Color3.fromRGB(16,16,18)
 local LINE, TXT = Color3.fromRGB(70,70,75), Color3.fromRGB(240,240,240)
@@ -66,12 +63,11 @@ end
 
 local function makeLogo(parent, size, pos)
 	if LOGO_ID ~= "" then
-		return new("ImageLabel", {Image = LOGO_ID, ScaleType = Enum.ScaleType.Fit,
-			Size = size, Position = pos, BackgroundTransparency = 1}, parent)
+		return new("ImageLabel", {Image = LOGO_ID, Size = size, Position = pos, BackgroundTransparency = 1}, parent)
 	end
 	local f = frame(parent, {Size = size, Position = pos, BackgroundColor3 = Color3.new(0,0,0)})
 	corner(f, 8); stroke(f, TXT)
-	label(f, "♛\nALZ", UDim2.fromScale(1,1), UDim2.new(), {TextScaled = true,
+	label(f, "♛\nAZ", UDim2.fromScale(1,1), UDim2.new(), {TextScaled = true,
 		Font = Enum.Font.PermanentMarker, TextXAlignment = Enum.TextXAlignment.Center})
 	return f
 end
@@ -232,14 +228,8 @@ local community = frame(infoPage, {Size = UDim2.fromScale(1,1)})
 corner(community); stroke(community)
 label(community, "Community", UDim2.new(1,-16,0,28), UDim2.fromOffset(10,0), {TextSize = 14})
 local banner = frame(community, {Size = UDim2.new(1,-12,1,-128), Position = UDim2.fromOffset(6,30), BackgroundColor3 = Color3.new(0,0,0)})
-if LOGO_ID ~= "" then
-	-- Logo asli tampil di banner
-	new("ImageLabel", {Image = LOGO_ID, ScaleType = Enum.ScaleType.Fit, Size = UDim2.new(1,-20,1,-16),
-		Position = UDim2.fromOffset(10,8), BackgroundTransparency = 1}, banner)
-else
-	label(banner, "♛\nALZ HUB", UDim2.new(1,-20,1,-16), UDim2.fromOffset(10,8), {TextScaled = true, Rotation = -4,
-		Font = Enum.Font.PermanentMarker, TextXAlignment = Enum.TextXAlignment.Center})
-end
+label(banner, "♛\nALZ HUB", UDim2.new(1,-20,1,-16), UDim2.fromOffset(10,8), {TextScaled = true, Rotation = -4,
+	Font = Enum.Font.PermanentMarker, TextXAlignment = Enum.TextXAlignment.Center})
 label(community, "ALZ HUB\nVERSION : 1.0.0\nSTATUS : UI SAJA", UDim2.new(0.5,-10,0,80), UDim2.new(0,10,1,-90))
 local note = label(community, "", UDim2.new(0.5,-10,0,18), UDim2.new(0.5,0,1,-22), {TextSize = 10, TextColor3 = SUB})
 for i, t in ipairs({"DISCORD ALZ HUB", "CHANNEL ALZ HUB"}) do
