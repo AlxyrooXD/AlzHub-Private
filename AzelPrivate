@@ -1,485 +1,164 @@
-do
--- Fly + panel UI, versi CFrame (Luau, client-side)
--- Gerak mengikuti arah kamera termasuk pitch, dihaluskan, jalan di render step sebelum kamera.
--- Jalankan lewat executor atau LocalScript.
+
+-- CART3R | CIRCULAR SKILL CHECK
+-- Roblox Studio LocalScript
 
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
+local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
-local HttpService = game:GetService("HttpService")
-
-local CONFIG = {
-	Speed = 60,
-	MinSpeed = 10,
-	MaxSpeed = 300,
-	SpeedStep = 10,
-	ToggleFlyKey = Enum.KeyCode.F,
-	TogglePanelKey = Enum.KeyCode.RightShift,
-	UpKey = Enum.KeyCode.Space,
-	DownKey = Enum.KeyCode.LeftControl,
-	MaxConsecutiveErrors = 10,
-	MaxDt = 0.1,       -- detik, batas langkah waktu supaya lonjakan frame tidak melempar karakter
-	Acceleration = 12, -- makin besar makin responsif, makin kecil makin licin (belum dikalibrasi)
-	TurnRate = 14,     -- kecepatan karakter berputar menghadap arah kamera (belum dikalibrasi)
-}
-
-local env = (getgenv and getgenv()) or _G
-if env.__FlyPanelCleanup then
-	pcall(env.__FlyPanelCleanup)
-end
 
 local player = Players.LocalPlayer
-while not player do
-	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-	player = Players.LocalPlayer
+local gui = Instance.new("ScreenGui")
+gui.Name = "CART3RSkillCheck"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local center = Vector2.new(0.5, 0.5)
+local radius = 145
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(350, 350)
+main.Position = UDim2.fromScale(center.X, center.Y)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(12, 12, 15)
+main.BackgroundTransparency = 0.12
+main.Parent = gui
+
+Instance.new("UICorner", main).CornerRadius =
+    UDim.new(1, 0)
+
+local ring = Instance.new("Frame")
+ring.Size = UDim2.fromOffset(radius*2, radius*2)
+ring.Position = UDim2.fromScale(0.5, 0.5)
+ring.AnchorPoint = Vector2.new(0.5, 0.5)
+ring.BackgroundTransparency = 1
+ring.Parent = main
+
+Instance.new("UICorner", ring).CornerRadius =
+    UDim.new(1, 0)
+
+local stroke = Instance.new("UIStroke")
+stroke.Thickness = 5
+stroke.Color = Color3.fromRGB(240, 240, 240)
+stroke.Parent = ring
+
+-- Target zone
+local targetStart = 215
+local targetEnd = 245
+
+for angle = targetStart, targetEnd, 3 do
+    local segment = Instance.new("Frame")
+    segment.Size = UDim2.fromOffset(7, 15)
+    segment.AnchorPoint = Vector2.new(0.5, 0.5)
+
+    local rad = math.rad(angle)
+
+    segment.Position = UDim2.new(
+        0.5,
+        math.sin(rad) * radius,
+        0.5,
+        -math.cos(rad) * radius
+    )
+
+    segment.Rotation = angle
+    segment.BackgroundColor3 =
+        Color3.fromRGB(255, 255, 255)
+
+    segment.BorderSizePixel = 0
+    segment.Parent = main
 end
 
-local alive = true
-local connections = {}
-local function track(conn)
-	connections[#connections + 1] = conn
-	return conn
+-- Red needle
+local needle = Instance.new("Frame")
+needle.Size = UDim2.fromOffset(5, radius - 12)
+needle.AnchorPoint = Vector2.new(0.5, 1)
+needle.Position = UDim2.fromScale(0.5, 0.5)
+needle.BackgroundColor3 = Color3.fromRGB(255, 35, 50)
+needle.BorderSizePixel = 0
+needle.ZIndex = 5
+needle.Parent = main
+
+-- Center button
+local hit = Instance.new("TextButton")
+hit.Size = UDim2.fromOffset(130, 65)
+hit.Position = UDim2.fromScale(0.5, 0.5)
+hit.AnchorPoint = Vector2.new(0.5, 0.5)
+hit.Text = "HIT"
+hit.TextSize = 23
+hit.Font = Enum.Font.GothamBold
+hit.TextColor3 = Color3.new(1, 1, 1)
+hit.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+hit.ZIndex = 6
+hit.Parent = main
+
+Instance.new("UICorner", hit).CornerRadius =
+    UDim.new(0, 12)
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.fromOffset(250, 35)
+status.Position = UDim2.new(0.5, 0, 1, 18)
+status.AnchorPoint = Vector2.new(0.5, 0)
+status.BackgroundTransparency = 1
+status.Text = "WAIT FOR WHITE ZONE"
+status.TextColor3 = Color3.new(1, 1, 1)
+status.TextSize = 14
+status.Font = Enum.Font.GothamBold
+status.Parent = main
+
+-- Timing system
+local angle = 0
+local speed = 180
+local active = true
+local debounce = false
+
+local function isInsideTarget(a)
+    return a >= targetStart and a <= targetEnd
 end
 
-local state = {
-	wanted = false,
-	speed = CONFIG.Speed,
-	holdUp = false,
-	holdDown = false,
-	root = nil,
-	hum = nil,
-	savedPlatformStand = nil,
-	vel = Vector3.zero,
-	consecutiveErrors = 0,
-	lastError = "",
-	status = "Fly mati",
-	panelVisible = true,
-	panelPos = UDim2.new(0, 20, 0.5, -98),
-}
+local function attemptHit()
+    if not active or debounce then return end
 
--- ============ Logika fly ============
+    debounce = true
+    active = false
 
-local function getParts()
-	local character = player.Character
-	if not character or not character.Parent then return nil end
-	local hum = character:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return nil end
-	local root = character:FindFirstChild("HumanoidRootPart") or hum.RootPart
-	if not root or not root:IsA("BasePart") then return nil end
-	return hum, root
+    if isInsideTarget(angle) then
+        local middle = (targetStart + targetEnd) / 2
+        local difference = math.abs(angle - middle)
+
+        if difference <= 5 then
+            status.Text = "PERFECT!"
+            status.TextColor3 = Color3.fromRGB(50, 255, 100)
+        else
+            status.Text = "GOOD!"
+            status.TextColor3 = Color3.fromRGB(255, 220, 70)
+        end
+    else
+        status.Text = "MISS!"
+        status.TextColor3 = Color3.fromRGB(255, 55, 55)
+    end
+
+    task.wait(1.2)
+
+    angle = 0
+    active = true
+    debounce = false
+
+    status.Text = "WAIT FOR WHITE ZONE"
+    status.TextColor3 = Color3.new(1, 1, 1)
 end
 
-local function teardown()
-	if state.hum and state.savedPlatformStand ~= nil then
-		pcall(function() state.hum.PlatformStand = state.savedPlatformStand end)
-	end
-	if state.root then
-		pcall(function()
-			state.root.AssemblyLinearVelocity = Vector3.zero
-			state.root.AssemblyAngularVelocity = Vector3.zero
-		end)
-	end
-	state.hum, state.root, state.savedPlatformStand = nil, nil, nil
-	state.vel = Vector3.zero
-end
+hit.Activated:Connect(attemptHit)
 
--- Mengembalikan (vektor gerak 3D panjang maksimal 1, arah hadap datar atau nil)
--- W/S dan A/D mengikuti kamera lengkap dengan pitch. Thumbstick (MoveDirection) dipakai
--- sebagai cadangan bila tidak ada tombol ditekan; komponen majunya dipetakan ke arah pandang 3D.
-local function getMoveVector(hum, camera)
-	local cf = camera.CFrame
-	local fullLook = cf.LookVector
-	local fullRight = cf.RightVector
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
 
-	local flat = Vector3.new(fullLook.X, 0, fullLook.Z)
-	if flat.Magnitude < 1e-3 then
-		flat = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
-	end
-	local look = nil
-	if flat.Magnitude >= 1e-3 then
-		look = flat.Unit
-	end
-
-	if UserInputService:GetFocusedTextBox() then return Vector3.zero, look end
-
-	local v = Vector3.zero
-	if UserInputService:IsKeyDown(Enum.KeyCode.W) then v += fullLook end
-	if UserInputService:IsKeyDown(Enum.KeyCode.S) then v -= fullLook end
-	if UserInputService:IsKeyDown(Enum.KeyCode.D) then v += fullRight end
-	if UserInputService:IsKeyDown(Enum.KeyCode.A) then v -= fullRight end
-
-	if v.Magnitude < 0.01 and look then
-		local dir = hum.MoveDirection
-		if dir.Magnitude > 0.01 then
-			local flatRight = look:Cross(Vector3.yAxis)
-			v = fullLook * dir:Dot(look) + fullRight * dir:Dot(flatRight)
-		end
-	end
-
-	if v.Magnitude > 1 then v = v.Unit end
-	return v, look
-end
-
-local function smoothAlpha(rate, dt)
-	return 1 - math.exp(-rate * dt)
-end
-
-local function reconcile(dt)
-	if not state.wanted then
-		if state.root then teardown() end
-		state.status = "Fly mati"
-		return
-	end
-
-	local hum, root = getParts()
-	if not hum then
-		if state.root then teardown() end
-		state.status = "Menunggu karakter"
-		return
-	end
-
-	local camera = Workspace.CurrentCamera
-	if not camera then
-		state.status = "Menunggu kamera"
-		return
-	end
-
-	if state.root ~= root then
-		teardown()
-		state.hum, state.root = hum, root
-		state.savedPlatformStand = hum.PlatformStand
-	end
-	state.hum = hum
-
-	if not hum.PlatformStand then hum.PlatformStand = true end
-	if hum.Sit then hum.Sit = false end
-
-	dt = math.min(dt, CONFIG.MaxDt)
-
-	local typing = UserInputService:GetFocusedTextBox() ~= nil
-	local vertical = 0
-	if state.holdUp or (not typing and UserInputService:IsKeyDown(CONFIG.UpKey)) then vertical += 1 end
-	if state.holdDown or (not typing and UserInputService:IsKeyDown(CONFIG.DownKey)) then vertical -= 1 end
-
-	local move, flatLook = getMoveVector(hum, camera)
-	local target = move * state.speed + Vector3.new(0, vertical * state.speed, 0)
-	if target.Magnitude > state.speed then target = target.Unit * state.speed end
-
-	-- Percepatan eksponensial, tidak bergantung pada frame rate
-	state.vel = state.vel:Lerp(target, smoothAlpha(CONFIG.Acceleration, dt))
-	if target.Magnitude == 0 and state.vel.Magnitude < 0.05 then
-		state.vel = Vector3.zero
-	end
-
-	local pos = root.Position + state.vel * dt
-	local rootCF = root.CFrame
-	local newCF
-	if flatLook then
-		local aim = flatLook
-		local cur = Vector3.new(rootCF.LookVector.X, 0, rootCF.LookVector.Z)
-		if cur.Magnitude > 1e-3 then
-			local blended = cur.Unit:Lerp(flatLook, smoothAlpha(CONFIG.TurnRate, dt))
-			if blended.Magnitude > 1e-3 then aim = blended.Unit end
-		end
-		newCF = CFrame.lookAt(pos, pos + aim)
-	else
-		newCF = CFrame.new(pos) * (rootCF - rootCF.Position)
-	end
-
-	-- Nolkan fisika tiap frame supaya gravitasi dan momentum tidak menumpuk, lalu geser lewat CFrame
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
-	root.CFrame = newCF
-
-	state.status = "Aktif"
-end
-
-local function onStep(dt)
-	if not alive then return end
-	local ok, err = pcall(reconcile, dt)
-	if ok then
-		state.consecutiveErrors = 0
-		return
-	end
-	state.consecutiveErrors += 1
-	state.lastError = tostring(err)
-	if state.consecutiveErrors >= CONFIG.MaxConsecutiveErrors then
-		state.wanted = false
-		pcall(teardown)
-		state.status = "Dimatikan: error berulang (" .. string.sub(state.lastError, 1, 60) .. ")"
-		state.consecutiveErrors = 0
-	else
-		state.status = "Error: " .. string.sub(state.lastError, 1, 60)
-	end
-end
-
--- Render step tepat sebelum kamera, supaya kamera memakai posisi karakter frame ini
-local stepName = "FlyPanelStep_" .. HttpService:GenerateGUID(false)
-RunService:BindToRenderStep(stepName, Enum.RenderPriority.Camera.Value - 1, onStep)
-track({ Disconnect = function() RunService:UnbindFromRenderStep(stepName) end })
-
--- ============ UI ============
-
-local ui = {}
-local uiConns = {}
-local updateUI
-
-local function clearUI()
-	for _, conn in ipairs(uiConns) do
-		pcall(function() conn:Disconnect() end)
-	end
-	table.clear(uiConns)
-	if ui.gui then pcall(function() ui.gui:Destroy() end) end
-	ui = {}
-end
-
-local function uiTrack(conn)
-	uiConns[#uiConns + 1] = conn
-	return conn
-end
-
-local function attachGui(gui)
-	if typeof(syn) == "table" and syn.protect_gui then
-		pcall(syn.protect_gui, gui)
-	end
-	local candidates = {
-		function() return gethui() end,
-		function() return game:GetService("CoreGui") end,
-		function() return player:WaitForChild("PlayerGui", 10) end,
-	}
-	for _, getParent in ipairs(candidates) do
-		local ok, parent = pcall(getParent)
-		if ok and parent then
-			local okSet = pcall(function() gui.Parent = parent end)
-			if okSet and gui.Parent == parent then return true end
-		end
-	end
-	return false
-end
-
-local function round(instance, radius)
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, radius)
-	corner.Parent = instance
-end
-
-local function makeButton(parent, text, size, position, color)
-	local button = Instance.new("TextButton")
-	button.Size = size
-	button.Position = position
-	button.BackgroundColor3 = color
-	button.TextColor3 = Color3.fromRGB(255, 255, 255)
-	button.Font = Enum.Font.GothamBold
-	button.TextSize = 14
-	button.Text = text
-	button.AutoButtonColor = true
-	button.Parent = parent
-	round(button, 6)
-	return button
-end
-
-local function buildUI()
-	clearUI()
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = HttpService:GenerateGUID(false)
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 999
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-	if not attachGui(gui) then
-		gui:Destroy()
-		return false
-	end
-	ui.gui = gui
-
-	ui.openButton = makeButton(gui, "Fly", UDim2.fromOffset(52, 34), UDim2.new(0, 8, 0.5, 0), Color3.fromRGB(40, 110, 220))
-
-	local panel = Instance.new("Frame")
-	panel.Size = UDim2.fromOffset(230, 196)
-	panel.Position = state.panelPos
-	panel.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
-	panel.BorderSizePixel = 0
-	panel.Parent = gui
-	round(panel, 10)
-	ui.panel = panel
-
-	local titleBar = Instance.new("Frame")
-	titleBar.Size = UDim2.new(1, 0, 0, 32)
-	titleBar.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
-	titleBar.BorderSizePixel = 0
-	titleBar.Parent = panel
-	round(titleBar, 10)
-
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -44, 1, 0)
-	title.Position = UDim2.fromOffset(12, 0)
-	title.BackgroundTransparency = 1
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 14
-	title.TextColor3 = Color3.fromRGB(235, 235, 245)
-	title.Text = "Fly Panel"
-	title.Parent = titleBar
-
-	local hideButton = makeButton(titleBar, "–", UDim2.fromOffset(26, 22), UDim2.new(1, -32, 0, 5), Color3.fromRGB(190, 60, 60))
-	ui.flyButton = makeButton(panel, "Fly: OFF", UDim2.new(1, -24, 0, 36), UDim2.fromOffset(12, 42), Color3.fromRGB(90, 90, 100))
-	local speedMinus = makeButton(panel, "−", UDim2.fromOffset(34, 32), UDim2.fromOffset(12, 86), Color3.fromRGB(60, 64, 80))
-	local speedPlus = makeButton(panel, "+", UDim2.fromOffset(34, 32), UDim2.new(1, -46, 0, 86), Color3.fromRGB(60, 64, 80))
-
-	ui.speedLabel = Instance.new("TextLabel")
-	ui.speedLabel.Size = UDim2.new(1, -100, 0, 32)
-	ui.speedLabel.Position = UDim2.fromOffset(50, 86)
-	ui.speedLabel.BackgroundTransparency = 1
-	ui.speedLabel.Font = Enum.Font.Gotham
-	ui.speedLabel.TextSize = 14
-	ui.speedLabel.TextColor3 = Color3.fromRGB(235, 235, 245)
-	ui.speedLabel.Parent = panel
-
-	local upButton = makeButton(panel, "Naik", UDim2.new(0.5, -17, 0, 32), UDim2.fromOffset(12, 126), Color3.fromRGB(60, 64, 80))
-	local downButton = makeButton(panel, "Turun", UDim2.new(0.5, -17, 0, 32), UDim2.new(0.5, 5, 0, 126), Color3.fromRGB(60, 64, 80))
-
-	ui.statusLabel = Instance.new("TextLabel")
-	ui.statusLabel.Size = UDim2.new(1, -24, 0, 30)
-	ui.statusLabel.Position = UDim2.fromOffset(12, 162)
-	ui.statusLabel.BackgroundTransparency = 1
-	ui.statusLabel.TextWrapped = true
-	ui.statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-	ui.statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-	ui.statusLabel.Font = Enum.Font.Gotham
-	ui.statusLabel.TextSize = 11
-	ui.statusLabel.TextColor3 = Color3.fromRGB(160, 165, 185)
-	ui.statusLabel.Parent = panel
-
-	uiTrack(ui.flyButton.Activated:Connect(function()
-		state.wanted = not state.wanted
-		updateUI()
-	end))
-	uiTrack(speedMinus.Activated:Connect(function()
-		state.speed = math.max(CONFIG.MinSpeed, state.speed - CONFIG.SpeedStep)
-		updateUI()
-	end))
-	uiTrack(speedPlus.Activated:Connect(function()
-		state.speed = math.min(CONFIG.MaxSpeed, state.speed + CONFIG.SpeedStep)
-		updateUI()
-	end))
-	uiTrack(hideButton.Activated:Connect(function()
-		state.panelVisible = false
-		updateUI()
-	end))
-	uiTrack(ui.openButton.Activated:Connect(function()
-		state.panelVisible = true
-		updateUI()
-	end))
-
-	local function holdButton(button, setter)
-		uiTrack(button.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				setter(true)
-			end
-		end))
-		uiTrack(button.InputEnded:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				setter(false)
-			end
-		end))
-	end
-	holdButton(upButton, function(v) state.holdUp = v end)
-	holdButton(downButton, function(v) state.holdDown = v end)
-
-	local dragging, dragStart, startPos = false, nil, nil
-	uiTrack(titleBar.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = panel.Position
-		end
-	end))
-	uiTrack(UserInputService.InputChanged:Connect(function(input)
-		if not dragging then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement
-			or input.UserInputType == Enum.UserInputType.Touch then
-			local delta = input.Position - dragStart
-			panel.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y
-			)
-			state.panelPos = panel.Position
-		end
-	end))
-	uiTrack(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-			state.holdUp, state.holdDown = false, false
-		end
-	end))
-
-	return true
-end
-
-updateUI = function()
-	if not ui.gui then return end
-	ui.panel.Visible = state.panelVisible
-	ui.openButton.Visible = not state.panelVisible
-	if state.wanted then
-		ui.flyButton.Text = "Fly: ON"
-		ui.flyButton.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
-	else
-		ui.flyButton.Text = "Fly: OFF"
-		ui.flyButton.BackgroundColor3 = Color3.fromRGB(90, 90, 100)
-	end
-	ui.speedLabel.Text = "Speed: " .. tostring(state.speed)
-	ui.statusLabel.Text = state.status
-end
-
--- Hotkey (diabaikan hanya bila sedang mengetik di TextBox)
-track(UserInputService.InputBegan:Connect(function(input)
-	if UserInputService:GetFocusedTextBox() then return end
-	if input.KeyCode == CONFIG.ToggleFlyKey then
-		state.wanted = not state.wanted
-		pcall(updateUI)
-	elseif input.KeyCode == CONFIG.TogglePanelKey then
-		state.panelVisible = not state.panelVisible
-		pcall(updateUI)
-	end
-end))
-
--- Pemeriksa UI: bangun ulang bila GUI hilang, perbarui teks ~4x per detik
-task.spawn(function()
-	local lastBuildAttempt = -math.huge
-	while alive do
-		pcall(function()
-			if not ui.gui or not ui.gui:IsDescendantOf(game) then
-				if os.clock() - lastBuildAttempt >= 2 then
-					lastBuildAttempt = os.clock()
-					buildUI()
-				end
-			end
-			updateUI()
-		end)
-		task.wait(0.25)
-	end
+    if input.KeyCode == Enum.KeyCode.Space then
+        attemptHit()
+    end
 end)
 
--- Cleanup
-env.__FlyPanelCleanup = function()
-	alive = false
-	state.wanted = false
-	pcall(teardown)
-	for _, conn in ipairs(connections) do
-		pcall(function() conn:Disconnect() end)
-	end
-	table.clear(connections)
-	clearUI()
-	env.__FlyPanelCleanup = nil
-end
+RunService.RenderStepped:Connect(function(dt)
+    if not active then return end
 
-buildUI()
-updateUI()
-end
+    angle = (angle + speed * dt) % 360
+    needle.Rotation = angle
+end)
