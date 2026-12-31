@@ -1,0 +1,164 @@
+
+-- CART3R | CIRCULAR SKILL CHECK
+-- Roblox Studio LocalScript
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local gui = Instance.new("ScreenGui")
+gui.Name = "CART3RSkillCheck"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local center = Vector2.new(0.5, 0.5)
+local radius = 145
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(350, 350)
+main.Position = UDim2.fromScale(center.X, center.Y)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(12, 12, 15)
+main.BackgroundTransparency = 0.12
+main.Parent = gui
+
+Instance.new("UICorner", main).CornerRadius =
+    UDim.new(1, 0)
+
+local ring = Instance.new("Frame")
+ring.Size = UDim2.fromOffset(radius*2, radius*2)
+ring.Position = UDim2.fromScale(0.5, 0.5)
+ring.AnchorPoint = Vector2.new(0.5, 0.5)
+ring.BackgroundTransparency = 1
+ring.Parent = main
+
+Instance.new("UICorner", ring).CornerRadius =
+    UDim.new(1, 0)
+
+local stroke = Instance.new("UIStroke")
+stroke.Thickness = 5
+stroke.Color = Color3.fromRGB(240, 240, 240)
+stroke.Parent = ring
+
+-- Target zone
+local targetStart = 215
+local targetEnd = 245
+
+for angle = targetStart, targetEnd, 3 do
+    local segment = Instance.new("Frame")
+    segment.Size = UDim2.fromOffset(7, 15)
+    segment.AnchorPoint = Vector2.new(0.5, 0.5)
+
+    local rad = math.rad(angle)
+
+    segment.Position = UDim2.new(
+        0.5,
+        math.sin(rad) * radius,
+        0.5,
+        -math.cos(rad) * radius
+    )
+
+    segment.Rotation = angle
+    segment.BackgroundColor3 =
+        Color3.fromRGB(255, 255, 255)
+
+    segment.BorderSizePixel = 0
+    segment.Parent = main
+end
+
+-- Red needle
+local needle = Instance.new("Frame")
+needle.Size = UDim2.fromOffset(5, radius - 12)
+needle.AnchorPoint = Vector2.new(0.5, 1)
+needle.Position = UDim2.fromScale(0.5, 0.5)
+needle.BackgroundColor3 = Color3.fromRGB(255, 35, 50)
+needle.BorderSizePixel = 0
+needle.ZIndex = 5
+needle.Parent = main
+
+-- Center button
+local hit = Instance.new("TextButton")
+hit.Size = UDim2.fromOffset(130, 65)
+hit.Position = UDim2.fromScale(0.5, 0.5)
+hit.AnchorPoint = Vector2.new(0.5, 0.5)
+hit.Text = "HIT"
+hit.TextSize = 23
+hit.Font = Enum.Font.GothamBold
+hit.TextColor3 = Color3.new(1, 1, 1)
+hit.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+hit.ZIndex = 6
+hit.Parent = main
+
+Instance.new("UICorner", hit).CornerRadius =
+    UDim.new(0, 12)
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.fromOffset(250, 35)
+status.Position = UDim2.new(0.5, 0, 1, 18)
+status.AnchorPoint = Vector2.new(0.5, 0)
+status.BackgroundTransparency = 1
+status.Text = "WAIT FOR WHITE ZONE"
+status.TextColor3 = Color3.new(1, 1, 1)
+status.TextSize = 14
+status.Font = Enum.Font.GothamBold
+status.Parent = main
+
+-- Timing system
+local angle = 0
+local speed = 180
+local active = true
+local debounce = false
+
+local function isInsideTarget(a)
+    return a >= targetStart and a <= targetEnd
+end
+
+local function attemptHit()
+    if not active or debounce then return end
+
+    debounce = true
+    active = false
+
+    if isInsideTarget(angle) then
+        local middle = (targetStart + targetEnd) / 2
+        local difference = math.abs(angle - middle)
+
+        if difference <= 5 then
+            status.Text = "PERFECT!"
+            status.TextColor3 = Color3.fromRGB(50, 255, 100)
+        else
+            status.Text = "GOOD!"
+            status.TextColor3 = Color3.fromRGB(255, 220, 70)
+        end
+    else
+        status.Text = "MISS!"
+        status.TextColor3 = Color3.fromRGB(255, 55, 55)
+    end
+
+    task.wait(1.2)
+
+    angle = 0
+    active = true
+    debounce = false
+
+    status.Text = "WAIT FOR WHITE ZONE"
+    status.TextColor3 = Color3.new(1, 1, 1)
+end
+
+hit.Activated:Connect(attemptHit)
+
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+
+    if input.KeyCode == Enum.KeyCode.Space then
+        attemptHit()
+    end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+    if not active then return end
+
+    angle = (angle + speed * dt) % 360
+    needle.Rotation = angle
+end)
