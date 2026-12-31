@@ -1,509 +1,277 @@
--- SkillCheck: circular skill check, single-file version. Put this as a LocalScript in StarterPlayerScripts.
--- Rebuilt from a screen recording; values marked MEASURED come from it, ASSUMPTION ones do not.
---
--- Test: press the "Start skill check" button or G, then Space / gamepad A / the CHECK touch button.
--- To use it from your own code, set ENABLE_DEMO = false and call the API below in this same script:
---   local check = SkillCheck.new({ ZoneStartDeg = 257.5 })   -- options: see DEFAULTS
---   check.Finished:Connect(function(result, angleDeg) end)   -- "Great" | "Good" | "Miss" | "Cancelled"
---   check:Start() / check:Press() / check:Run() / check:Cancel() / check:Destroy()
+-- Fly.lua (Luau, client-side)
+-- Kontrol: analog/WASD = arah kamera (termasuk naik/turun sesuai pitch kamera),
+-- Space / tombol UP = naik, LeftShift / tombol DN = turun, F / tombol FLY = on/off.
+-- Kecepatan awal 50, sama seperti "Fly Speed 50" di screenshot.
 
-local ENABLE_DEMO = true
-
--- ===== Pure math =====
-local Math = (function()
--- Pure math for the skill check. No Roblox API in this file, so it also loads in plain Lua 5.1+.
--- Angles are degrees measured clockwise from 12 o'clock, the same direction GuiObject.Rotation uses.
-
-local Math = {}
-
-local function isFinite(x)
-	return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
-end
-Math.isFinite = isFinite
-
--- Absolute needle angle after sweeping `sweepDeg` degrees from `startDeg`.
-function Math.needleAngle(sweepDeg, startDeg)
-	return (startDeg + sweepDeg) % 360
-end
-
--- zone = { start = deg, width = deg, great = deg }. The zone may wrap past 360.
--- The "great" block sits at the start of the zone, the first part the needle reaches.
-function Math.classify(angleDeg, zone)
-	local d = (angleDeg - zone.start) % 360
-	if zone.great > 0 and d <= zone.great then
-		return "Great"
-	end
-	if d <= zone.width then
-		return "Good"
-	end
-	return "Miss"
-end
-
--- Screen offset (x right, y down) of a point at `angleDeg` on a circle of `radius`.
-function Math.polar(angleDeg, radius)
-	local a = math.rad(angleDeg)
-	return radius * math.sin(a), -radius * math.cos(a)
-end
-
--- Angles from a0 to a1 inclusive in steps of `step`; the last entry is exactly a1.
-function Math.arcAngles(a0, a1, step)
-	local out = {}
-	if a1 < a0 or step <= 0 then
-		return out
-	end
-	local n = math.ceil((a1 - a0) / step)
-	for i = 0, n do
-		local a = a0 + i * step
-		if a > a1 then
-			a = a1
-		end
-		out[#out + 1] = a
-	end
-	return out
-end
-
-function Math.arcLengthToDeg(length, radius)
-	return math.deg(length / radius)
-end
-
--- Picks where the zone starts. An explicit start wins; otherwise a random start in
--- [rangeLo, min(rangeHi, 360 - width)] so the zone never wraps past 12 o'clock.
--- Returns start, or nil plus an error message.
-function Math.resolveZoneStart(explicitStart, rangeLo, rangeHi, widthDeg, rand01)
-	if explicitStart ~= nil then
-		return explicitStart
-	end
-	local hi = math.min(rangeHi, 360 - widthDeg)
-	if rangeLo > hi then
-		return nil, "ZoneStartRangeDeg leaves no room for a zone of " .. widthDeg .. " degrees"
-	end
-	return rangeLo + rand01 * (hi - rangeLo)
-end
-
--- Returns true, or false plus a message naming the bad option.
-function Math.validateConfig(cfg)
-	if not isFinite(cfg.SpeedDegPerSec) or cfg.SpeedDegPerSec <= 0 then
-		return false, "SpeedDegPerSec must be a positive number"
-	end
-	if not isFinite(cfg.NeedleStartDeg) then
-		return false, "NeedleStartDeg must be a finite number"
-	end
-	if not isFinite(cfg.ZoneWidthDeg) or cfg.ZoneWidthDeg <= 0 or cfg.ZoneWidthDeg >= 360 then
-		return false, "ZoneWidthDeg must be in (0, 360)"
-	end
-	if not isFinite(cfg.GreatWidthDeg) or cfg.GreatWidthDeg < 0 or cfg.GreatWidthDeg >= cfg.ZoneWidthDeg then
-		return false, "GreatWidthDeg must be in [0, ZoneWidthDeg)"
-	end
-	if not isFinite(cfg.HoldAfterPressSec) or cfg.HoldAfterPressSec < 0 then
-		return false, "HoldAfterPressSec must be >= 0"
-	end
-	if not isFinite(cfg.RingDiameterScale) or cfg.RingDiameterScale <= 0 or cfg.RingDiameterScale > 1 then
-		return false, "RingDiameterScale must be in (0, 1]"
-	end
-	if cfg.ZoneStartDeg ~= nil then
-		if not isFinite(cfg.ZoneStartDeg) or cfg.ZoneStartDeg < 0 or cfg.ZoneStartDeg + cfg.ZoneWidthDeg > 360 then
-			return false, "ZoneStartDeg + ZoneWidthDeg must stay within [0, 360]"
-		end
-	else
-		local r = cfg.ZoneStartRangeDeg
-		if type(r) ~= "table" or not isFinite(r[1]) or not isFinite(r[2]) or r[1] < 0 or r[1] > r[2] then
-			return false, "ZoneStartRangeDeg must be { lo, hi } with 0 <= lo <= hi"
-		end
-	end
-	return true
-end
-
-return Math
-end)()
-
--- ===== Skill check =====
-local ContextActionService = game:GetService("ContextActionService")
+do
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
-local SkillCheck = {}
-SkillCheck.__index = SkillCheck
-
--- Provenance of every value: MEASURED = taken from the 1600x720 recording, ASSUMPTION = not visible in it.
-local DEFAULTS = {
-	-- Behaviour
-	SpeedDegPerSec = 280, -- MEASURED: linear fit 279.8 deg/s, clockwise (one revolution in about 1.29 s)
-	NeedleStartDeg = 0, -- MEASURED: needle starts at 12 o'clock
-	ZoneWidthDeg = 55.5, -- MEASURED: zone spans 257.5..313.0 deg in the recording (+-1 deg)
-	GreatWidthDeg = 11.3, -- MEASURED: white block spans 257.5..268.8 deg
-	ZoneStartRangeDeg = { 90, 300 }, -- ASSUMPTION: the recording shows a single check, start 257.5. Used when ZoneStartDeg is nil.
-	HoldAfterPressSec = 0.2, -- MEASURED: needle stays frozen about 0.2 s after the press, then the whole check disappears
-	MissOnFullRevolution = true, -- ASSUMPTION: the recording only shows a hit, so a missed press is never seen
-
-	-- Input. ASSUMPTION: the recording is a phone, the press button is the game's own action button.
-	Keys = { Enum.KeyCode.Space, Enum.KeyCode.ButtonA },
-	TouchButton = true, -- set false if your game already has its own button and calls :Press()
-	TouchButtonTitle = "CHECK",
-
-	-- Look. Sizes MEASURED; colours matched by eye from the frames.
-	RingDiameterScale = 218 / 720, -- ring line diameter 218 px on a 720 px high screen, centred on the screen
-	RingStrokePx = 3, -- MEASURED about 3 px
-	RingColor = Color3.fromRGB(225, 225, 225),
-	ZoneBorderColor = Color3.fromRGB(255, 255, 255),
-	ZoneColor = Color3.fromRGB(0, 0, 0),
-	NeedleColor = Color3.fromRGB(214, 48, 40),
-	DisplayOrder = 50,
+local Config = {
+	ToggleKey = Enum.KeyCode.F,
+	UpKey = Enum.KeyCode.Space,
+	DownKey = Enum.KeyCode.LeftShift,
+	Speed = 50,
+	SpeedMin = 1,
+	SpeedMax = 300,
+	SpeedStep = 5,
 }
 
--- nil by default, so they are not in DEFAULTS but are still valid options.
-local KNOWN = { ZoneStartDeg = true, Parent = true }
-for key in pairs(DEFAULTS) do
-	KNOWN[key] = true
+local env = (getgenv and getgenv()) or _G
+if env.__FlyController then
+	pcall(function() env.__FlyController.Destroy() end)
 end
 
--- Geometry in units of the ring diameter (ring line diameter = 218 px in the recording).
-local RING_RADIUS_D = 0.5
-local BAND_D = 16.5 / 218 -- zone band thickness: black fill plus the white outline on both sides
-local BORDER_D = 2.5 / 218 -- white outline of the band
-local NEEDLE_LEN_D = 88 / 218 -- needle spans 60..148 px from the centre, so it straddles the ring line
-local NEEDLE_CENTER_D = 104.4 / 218
-local NEEDLE_THICK_D = 4 / 218
-local ARC_STEP_DEG = 1
-local ARC_OVERLAP = 1.8
+local LocalPlayer = Players.LocalPlayer
 
-local nextId = 0
+local State = {
+	Enabled = false,
+	Up = false,
+	Down = false,
+	Speed = Config.Speed,
+	StepConnection = nil,
+	Parts = nil,
+	PrevPlatformStand = false,
+}
+local Connections = {}
+local Gui = {}
 
-local function makeFrame(props, parent)
-	local frame = Instance.new("Frame")
-	frame.BorderSizePixel = 0
-	frame.AnchorPoint = Vector2.new(0.5, 0.5)
-	for key, value in pairs(props) do
-		frame[key] = value
-	end
-	frame.Parent = parent
-	return frame
-end
-
--- Draws an arc as short rotated rectangles. The visible extent is exactly [a0, a1].
-local function buildArc(parent, a0, a1, thicknessD, color, zIndex)
-	local holder = makeFrame({
-		Name = "Arc",
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		ZIndex = zIndex,
-	}, parent)
-
-	local segLen = 2 * math.pi * RING_RADIUS_D * (ARC_STEP_DEG / 360) * ARC_OVERLAP
-	local halfDeg = ARC_STEP_DEG * ARC_OVERLAP / 2
-	local lo, hi = a0 + halfDeg, a1 - halfDeg
-	if hi < lo then
-		lo = (a0 + a1) / 2
-		hi = lo
-	end
-	for _, angle in ipairs(Math.arcAngles(lo, hi, ARC_STEP_DEG)) do
-		local dx, dy = Math.polar(angle, RING_RADIUS_D)
-		makeFrame({
-			Name = "Segment",
-			BackgroundColor3 = color,
-			Position = UDim2.fromScale(0.5 + dx, 0.5 + dy),
-			Size = UDim2.fromScale(segLen, thicknessD),
-			Rotation = angle,
-		}, holder)
-	end
-	return holder
-end
-
-function SkillCheck.new(overrides)
-	local cfg = {}
-	for key, value in pairs(DEFAULTS) do
-		cfg[key] = value
-	end
-	for key, value in pairs(overrides or {}) do
-		if not KNOWN[key] then
-			error("SkillCheck: unknown option '" .. tostring(key) .. "'", 2)
-		end
-		cfg[key] = value
-	end
-	local ok, message = Math.validateConfig(cfg)
-	if not ok then
-		error("SkillCheck: " .. message, 2)
-	end
-
-	nextId = nextId + 1
-	local finished = Instance.new("BindableEvent")
-	return setmetatable({
-		Finished = finished.Event,
-		_finished = finished,
-		_cfg = cfg,
-		_action = "SkillCheckPress" .. nextId,
-		_state = "Idle", -- Idle | Starting | Running | Holding
-		_token = 0,
-		_destroyed = false,
-	}, SkillCheck)
-end
-
-function SkillCheck:_buildGui(parent)
-	local cfg, zone = self._cfg, self._zone
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "SkillCheck"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true -- the ring is centred on the full screen, as in the recording
-	gui.DisplayOrder = cfg.DisplayOrder
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-	local ring = Instance.new("Frame")
-	ring.Name = "Ring"
-	ring.AnchorPoint = Vector2.new(0.5, 0.5)
-	ring.Position = UDim2.fromScale(0.5, 0.5)
-	ring.SizeConstraint = Enum.SizeConstraint.RelativeYY -- both scales follow the screen height
-	ring.Size = UDim2.fromScale(cfg.RingDiameterScale, cfg.RingDiameterScale)
-	ring.BackgroundTransparency = 1
-	ring.BorderSizePixel = 0
-	ring.Parent = gui
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = ring
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Thickness = cfg.RingStrokePx
-	stroke.Color = cfg.RingColor
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = ring
-
-	-- Zone: a white band over the whole zone, then a black fill on top. The part of the white band
-	-- before the black fill is the "great" block; the white edges of the band are its outline.
-	local z0, z1 = zone.start, zone.start + zone.width
-	local capDeg = Math.arcLengthToDeg(BORDER_D, RING_RADIUS_D)
-	buildArc(ring, z0, z1, BAND_D, cfg.ZoneBorderColor, 2)
-	local blackFrom = z0 + math.max(zone.great, capDeg)
-	local blackTo = z1 - capDeg
-	if blackTo > blackFrom then
-		buildArc(ring, blackFrom, blackTo, BAND_D - 2 * BORDER_D, cfg.ZoneColor, 3)
-	end
-
-	-- Needle: a full-size arm rotated about the ring centre, with the needle drawn near its top edge.
-	local arm = makeFrame({
-		Name = "NeedleArm",
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Rotation = cfg.NeedleStartDeg,
-		ZIndex = 5,
-	}, ring)
-	makeFrame({
-		Name = "Needle",
-		BackgroundColor3 = cfg.NeedleColor,
-		Position = UDim2.fromScale(0.5, 0.5 - NEEDLE_CENTER_D),
-		Size = UDim2.fromScale(NEEDLE_THICK_D, NEEDLE_LEN_D),
-	}, arm)
-
-	gui.Parent = parent
-	self._gui = gui
-	self._arm = arm
-end
-
--- Disconnects the frame loop and the input binding. Safe to call repeatedly.
-function SkillCheck:_disconnectInput()
-	if self._conn then
-		self._conn:Disconnect()
-		self._conn = nil
-	end
-	if self._bound then
-		ContextActionService:UnbindAction(self._action)
-		self._bound = false
-	end
-end
-
--- Single cleanup path for normal end, cancel and destroy.
-function SkillCheck:_close()
-	self:_disconnectInput()
-	if self._gui then
-		self._gui:Destroy()
-		self._gui = nil
-	end
-	self._arm = nil
-	self._token = self._token + 1
-	self._state = "Idle"
-end
-
-function SkillCheck:_resolve(result, angleDeg)
-	self._state = "Holding"
-	self._arm.Rotation = angleDeg -- freeze the needle where the press landed
-	self:_disconnectInput()
-	local token = self._token
-	task.delay(self._cfg.HoldAfterPressSec, function()
-		if self._token == token and self._state == "Holding" then
-			self:_close()
-		end
+-- PlayerModule dipakai agar analog mobile dan WASD terbaca dengan cara yang sama.
+local Controls = nil
+task.spawn(function()
+	local ok, module = pcall(function()
+		return require(LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
 	end)
-	self._finished:Fire(result, angleDeg)
+	if ok and module then
+		local ok2, controls = pcall(function() return module:GetControls() end)
+		if ok2 then Controls = controls end
+	end
+end)
+
+-- Fungsi murni: gabungkan input gerak (ruang kamera) dan vertikal menjadi velocity dunia.
+local function computeVelocity(cameraCFrame, moveVector, vertical, speed)
+	local direction = cameraCFrame:VectorToWorldSpace(Vector3.new(moveVector.X, 0, moveVector.Z))
+	direction += Vector3.yAxis * vertical
+	if direction.Magnitude > 1 then
+		direction = direction.Unit
+	end
+	return direction * speed
 end
 
-function SkillCheck:_sweep()
-	return (os.clock() - self._t0) * self._cfg.SpeedDegPerSec
+local function readMoveVector(humanoid, cameraCFrame)
+	if Controls then
+		local ok, v = pcall(function() return Controls:GetMoveVector() end)
+		if ok and typeof(v) == "Vector3" then
+			return v
+		end
+	end
+	-- Cadangan: MoveDirection sudah dalam ruang dunia, ubah balik ke ruang kamera.
+	return cameraCFrame:VectorToObjectSpace(humanoid.MoveDirection)
 end
 
-function SkillCheck:_step()
-	if self._state ~= "Running" then
+local function setSpeed(value)
+	State.Speed = math.clamp(value, Config.SpeedMin, Config.SpeedMax)
+	if Gui.SpeedLabel then
+		Gui.SpeedLabel.Text = tostring(State.Speed)
+	end
+end
+
+local function updateToggleButton()
+	if Gui.ToggleButton then
+		Gui.ToggleButton.Text = State.Enabled and "FLY: ON" or "FLY: OFF"
+		Gui.ToggleButton.BackgroundColor3 = State.Enabled and Color3.fromRGB(200, 30, 60) or Color3.fromRGB(30, 30, 36)
+	end
+end
+
+local function stop()
+	if State.StepConnection then
+		State.StepConnection:Disconnect()
+		State.StepConnection = nil
+	end
+	local parts = State.Parts
+	State.Parts = nil
+	if parts then
+		if parts.Humanoid and parts.Humanoid.Parent then
+			parts.Humanoid.PlatformStand = State.PrevPlatformStand
+		end
+		for _, instance in ipairs({ parts.LinearVelocity, parts.AlignOrientation, parts.Attachment }) do
+			if instance then instance:Destroy() end
+		end
+	end
+	State.Enabled = false
+	State.Up = false
+	State.Down = false
+	updateToggleButton()
+end
+
+local function start()
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not (root and humanoid and humanoid.Health > 0) then
 		return
 	end
-	local cfg = self._cfg
-	local sweep = self:_sweep()
-	if cfg.MissOnFullRevolution and sweep >= 360 then
-		self:_resolve("Miss", Math.needleAngle(360, cfg.NeedleStartDeg))
-		return
-	end
-	self._arm.Rotation = Math.needleAngle(sweep, cfg.NeedleStartDeg)
-end
 
--- Starts one check. Returns false if one is already on screen. May yield briefly for PlayerGui.
-function SkillCheck:Start()
-	if self._destroyed or self._state ~= "Idle" then
-		return false
-	end
-	self._state = "Starting"
-	local cfg = self._cfg
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "FlyAttachment"
+	attachment.Parent = root
 
-	local parent = cfg.Parent
-	if parent == nil then
-		parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-	end
-	if self._destroyed then
-		return false
-	end
+	local linearVelocity = Instance.new("LinearVelocity")
+	linearVelocity.Attachment0 = attachment
+	linearVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+	linearVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+	linearVelocity.MaxForce = math.huge
+	linearVelocity.VectorVelocity = Vector3.zero
+	linearVelocity.Parent = root
 
-	local zoneStart, message =
-		Math.resolveZoneStart(cfg.ZoneStartDeg, cfg.ZoneStartRangeDeg[1], cfg.ZoneStartRangeDeg[2], cfg.ZoneWidthDeg, math.random())
-	if not zoneStart then
-		self._state = "Idle"
-		error("SkillCheck: " .. message)
-	end
-	self._zone = { start = zoneStart, width = cfg.ZoneWidthDeg, great = cfg.GreatWidthDeg }
-	self:_buildGui(parent)
+	local alignOrientation = Instance.new("AlignOrientation")
+	alignOrientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	alignOrientation.Attachment0 = attachment
+	alignOrientation.RigidityEnabled = true
+	alignOrientation.CFrame = root.CFrame.Rotation
+	alignOrientation.Parent = root
 
-	self._t0 = os.clock()
-	self._state = "Running"
-	self._conn = RunService.RenderStepped:Connect(function()
-		self:_step()
-	end)
-	ContextActionService:BindActionAtPriority(self._action, function(_, inputState)
-		if inputState == Enum.UserInputState.Begin then
-			self:Press()
-		end
-		return Enum.ContextActionResult.Sink
-	end, cfg.TouchButton, Enum.ContextActionPriority.High.Value, table.unpack(cfg.Keys))
-	self._bound = true
-	if cfg.TouchButton then
-		ContextActionService:SetTitle(self._action, cfg.TouchButtonTitle)
-	end
-	return true
-end
+	State.Parts = {
+		Humanoid = humanoid,
+		Root = root,
+		Attachment = attachment,
+		LinearVelocity = linearVelocity,
+		AlignOrientation = alignOrientation,
+	}
+	State.PrevPlatformStand = humanoid.PlatformStand
+	humanoid.PlatformStand = true
+	State.Enabled = true
+	updateToggleButton()
 
--- Registers a press at the needle's current angle. Returns false if no check is running.
-function SkillCheck:Press()
-	if self._state ~= "Running" then
-		return false
-	end
-	local cfg = self._cfg
-	local sweep = self:_sweep()
-	if cfg.MissOnFullRevolution and sweep > 360 then
-		sweep = 360
-	end
-	local angle = Math.needleAngle(sweep, cfg.NeedleStartDeg)
-	self:_resolve(Math.classify(angle, self._zone), angle)
-	return true
-end
-
--- Starts a check and yields until it finishes. Returns result, angleDeg (nil if it could not start).
-function SkillCheck:Run()
-	if not self:Start() then
-		return nil
-	end
-	return self.Finished:Wait()
-end
-
-function SkillCheck:Cancel()
-	if self._state == "Running" then
-		local angle = self._arm and self._arm.Rotation
-		self:_close()
-		self._finished:Fire("Cancelled", angle)
-		return true
-	elseif self._state == "Holding" then
-		self:_close()
-		return true
-	end
-	return false
-end
-
--- { start, width, great } of the current or last check, in degrees clockwise from 12 o'clock.
-function SkillCheck:GetZone()
-	local z = self._zone
-	if not z then
-		return nil
-	end
-	return { start = z.start, width = z.width, great = z.great }
-end
-
-function SkillCheck:Destroy()
-	if self._destroyed then
-		return
-	end
-	self._destroyed = true
-	local wasRunning = self._state == "Running"
-	local angle = wasRunning and self._arm and self._arm.Rotation or nil
-	self:_close()
-	if wasRunning then
-		self._finished:Fire("Cancelled", angle)
-	end
-	local finished = self._finished
-	task.defer(function()
-		finished:Destroy() -- deferred so a "Cancelled" fired above still reaches its listeners
-	end)
-end
-
--- ===== Demo harness =====
-if ENABLE_DEMO then
-	local UserInputService = game:GetService("UserInputService")
-
-	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "SkillCheckDemo"
-	gui.ResetOnSpawn = false
-	gui.Parent = playerGui
-
-	local button = Instance.new("TextButton")
-	button.Size = UDim2.fromOffset(190, 44)
-	button.Position = UDim2.new(0, 16, 1, -120)
-	button.Text = "Start skill check (G)"
-	button.TextSize = 18
-	button.Parent = gui
-
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.fromOffset(420, 36)
-	label.Position = UDim2.new(0, 16, 1, -70)
-	label.BackgroundTransparency = 1
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.TextColor3 = Color3.new(1, 1, 1)
-	label.TextSize = 18
-	label.Text = ""
-	label.Parent = gui
-
-	local check = SkillCheck.new() -- all defaults; pass overrides such as { ZoneStartDeg = 257.5 } to replay the recording
-
-	local function runOnce()
-		if not check:Start() then
+	State.StepConnection = RunService.Stepped:Connect(function()
+		local parts = State.Parts
+		local camera = Workspace.CurrentCamera
+		if not (parts and camera) then
 			return
 		end
-		local zone = check:GetZone()
-		label.Text = string.format("zone %.1f - %.1f deg, great until %.1f", zone.start, zone.start + zone.width, zone.start + zone.great)
-		local result, angle = check.Finished:Wait()
-		label.Text = string.format("%s  (needle %s deg)", result, angle and string.format("%.1f", angle) or "n/a")
-		print("[SkillCheckDemo]", result, angle)
-	end
+		if not (parts.Root.Parent and parts.Humanoid.Parent) or parts.Humanoid.Health <= 0 then
+			stop()
+			return
+		end
 
-	button.Activated:Connect(runOnce)
-	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if not gameProcessed and input.KeyCode == Enum.KeyCode.G then
-			runOnce()
+		local cameraCFrame = camera.CFrame
+		local moveVector = readMoveVector(parts.Humanoid, cameraCFrame)
+		local vertical = (State.Up and 1 or 0) - (State.Down and 1 or 0)
+		parts.LinearVelocity.VectorVelocity = computeVelocity(cameraCFrame, moveVector, vertical, State.Speed)
+
+		local look = cameraCFrame.LookVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		if flatLook.Magnitude > 0.001 then
+			parts.AlignOrientation.CFrame = CFrame.lookAt(Vector3.zero, flatLook.Unit)
 		end
 	end)
+end
+
+local function toggle()
+	if State.Enabled then stop() else start() end
+end
+
+local function buildGui()
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "FlyController"
+	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
+
+	local parent
+	if gethui then
+		local ok, result = pcall(gethui)
+		if ok then parent = result end
+	end
+	screenGui.Parent = parent or LocalPlayer:WaitForChild("PlayerGui")
+	Gui.ScreenGui = screenGui
+
+	local function makeButton(text, position, size)
+		local button = Instance.new("TextButton")
+		button.Text = text
+		button.Position = position
+		button.Size = size
+		button.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+		button.TextColor3 = Color3.new(1, 1, 1)
+		button.Font = Enum.Font.GothamBold
+		button.TextSize = 14
+		button.AutoButtonColor = true
+		button.Parent = screenGui
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = button
+		return button
+	end
+
+	local function isPress(input)
+		return input.UserInputType == Enum.UserInputType.Touch
+			or input.UserInputType == Enum.UserInputType.MouseButton1
+	end
+
+	local function bindHold(button, key)
+		table.insert(Connections, button.InputBegan:Connect(function(input)
+			if isPress(input) then State[key] = true end
+		end))
+		table.insert(Connections, button.InputEnded:Connect(function(input)
+			if isPress(input) then State[key] = false end
+		end))
+	end
+
+	Gui.ToggleButton = makeButton("FLY: OFF", UDim2.new(1, -170, 0.5, -90), UDim2.fromOffset(150, 40))
+	table.insert(Connections, Gui.ToggleButton.Activated:Connect(toggle))
+
+	local upButton = makeButton("UP", UDim2.new(1, -170, 0.5, -42), UDim2.fromOffset(70, 40))
+	local downButton = makeButton("DN", UDim2.new(1, -90, 0.5, -42), UDim2.fromOffset(70, 40))
+	bindHold(upButton, "Up")
+	bindHold(downButton, "Down")
+
+	local minusButton = makeButton("-", UDim2.new(1, -170, 0.5, 6), UDim2.fromOffset(40, 40))
+	local plusButton = makeButton("+", UDim2.new(1, -60, 0.5, 6), UDim2.fromOffset(40, 40))
+	table.insert(Connections, minusButton.Activated:Connect(function() setSpeed(State.Speed - Config.SpeedStep) end))
+	table.insert(Connections, plusButton.Activated:Connect(function() setSpeed(State.Speed + Config.SpeedStep) end))
+
+	local speedLabel = Instance.new("TextLabel")
+	speedLabel.Position = UDim2.new(1, -125, 0.5, 6)
+	speedLabel.Size = UDim2.fromOffset(60, 40)
+	speedLabel.BackgroundTransparency = 1
+	speedLabel.TextColor3 = Color3.new(1, 1, 1)
+	speedLabel.Font = Enum.Font.GothamBold
+	speedLabel.TextSize = 16
+	speedLabel.Text = tostring(State.Speed)
+	speedLabel.Parent = screenGui
+	Gui.SpeedLabel = speedLabel
+end
+
+local function onKey(input, isDown)
+	if UserInputService:GetFocusedTextBox() then
+		return
+	end
+	if input.KeyCode == Config.UpKey then
+		State.Up = isDown
+	elseif input.KeyCode == Config.DownKey then
+		State.Down = isDown
+	elseif isDown and input.KeyCode == Config.ToggleKey then
+		toggle()
+	end
+end
+
+table.insert(Connections, UserInputService.InputBegan:Connect(function(input) onKey(input, true) end))
+table.insert(Connections, UserInputService.InputEnded:Connect(function(input) onKey(input, false) end))
+-- Karakter baru berarti part lama sudah hilang: matikan fly, aktifkan lagi manual.
+table.insert(Connections, LocalPlayer.CharacterAdded:Connect(function() stop() end))
+
+buildGui()
+
+local function destroy()
+	stop()
+	for _, connection in ipairs(Connections) do
+		connection:Disconnect()
+	end
+	table.clear(Connections)
+	if Gui.ScreenGui then Gui.ScreenGui:Destroy() end
+	env.__FlyController = nil
+end
+
+env.__FlyController = { Destroy = destroy, Toggle = toggle, SetSpeed = setSpeed }
 end
