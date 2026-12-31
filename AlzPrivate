@@ -1,164 +1,154 @@
-
--- CART3R | CIRCULAR SKILL CHECK
--- Roblox Studio LocalScript
-
+-- violence district: auto skill check circular v2 (executor)
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local lp = Players.LocalPlayer
 
-local player = Players.LocalPlayer
-local gui = Instance.new("ScreenGui")
-gui.Name = "CART3RSkillCheck"
-gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+local CFG = {
+    Enabled = true,
+    ToggleKey = Enum.KeyCode.F5,
+    DebugKey = Enum.KeyCode.F6,   -- dump kandidat ke output
+    PressKey = Enum.KeyCode.Space,
+    LatencyMs = 60,               -- sesuaikan ping
+    Tolerance = 2,                -- derajat
+    ZoneArc = 18,                 -- FILL: lebar arc putih dalam derajat
+    Smoothing = 0.35,             -- EMA speed, 0..1
+    JitterMin = 0.01,
+    JitterMax = 0.04,
+}
 
-local center = Vector2.new(0.5, 0.5)
-local radius = 145
+local state = {
+    frame = nil,      -- skill check aktif
+    needle = nil,
+    zone = nil,
+    lastAngle = nil,
+    speed = 0,
+    fired = false,
+}
 
-local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(350, 350)
-main.Position = UDim2.fromScale(center.X, center.Y)
-main.AnchorPoint = Vector2.new(0.5, 0.5)
-main.BackgroundColor3 = Color3.fromRGB(12, 12, 15)
-main.BackgroundTransparency = 0.12
-main.Parent = gui
-
-Instance.new("UICorner", main).CornerRadius =
-    UDim.new(1, 0)
-
-local ring = Instance.new("Frame")
-ring.Size = UDim2.fromOffset(radius*2, radius*2)
-ring.Position = UDim2.fromScale(0.5, 0.5)
-ring.AnchorPoint = Vector2.new(0.5, 0.5)
-ring.BackgroundTransparency = 1
-ring.Parent = main
-
-Instance.new("UICorner", ring).CornerRadius =
-    UDim.new(1, 0)
-
-local stroke = Instance.new("UIStroke")
-stroke.Thickness = 5
-stroke.Color = Color3.fromRGB(240, 240, 240)
-stroke.Parent = ring
-
--- Target zone
-local targetStart = 215
-local targetEnd = 245
-
-for angle = targetStart, targetEnd, 3 do
-    local segment = Instance.new("Frame")
-    segment.Size = UDim2.fromOffset(7, 15)
-    segment.AnchorPoint = Vector2.new(0.5, 0.5)
-
-    local rad = math.rad(angle)
-
-    segment.Position = UDim2.new(
-        0.5,
-        math.sin(rad) * radius,
-        0.5,
-        -math.cos(rad) * radius
-    )
-
-    segment.Rotation = angle
-    segment.BackgroundColor3 =
-        Color3.fromRGB(255, 255, 255)
-
-    segment.BorderSizePixel = 0
-    segment.Parent = main
+local function norm(a)
+    return ((a % 360) + 360) % 360
 end
 
--- Red needle
-local needle = Instance.new("Frame")
-needle.Size = UDim2.fromOffset(5, radius - 12)
-needle.AnchorPoint = Vector2.new(0.5, 1)
-needle.Position = UDim2.fromScale(0.5, 0.5)
-needle.BackgroundColor3 = Color3.fromRGB(255, 35, 50)
-needle.BorderSizePixel = 0
-needle.ZIndex = 5
-needle.Parent = main
-
--- Center button
-local hit = Instance.new("TextButton")
-hit.Size = UDim2.fromOffset(130, 65)
-hit.Position = UDim2.fromScale(0.5, 0.5)
-hit.AnchorPoint = Vector2.new(0.5, 0.5)
-hit.Text = "HIT"
-hit.TextSize = 23
-hit.Font = Enum.Font.GothamBold
-hit.TextColor3 = Color3.new(1, 1, 1)
-hit.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
-hit.ZIndex = 6
-hit.Parent = main
-
-Instance.new("UICorner", hit).CornerRadius =
-    UDim.new(0, 12)
-
-local status = Instance.new("TextLabel")
-status.Size = UDim2.fromOffset(250, 35)
-status.Position = UDim2.new(0.5, 0, 1, 18)
-status.AnchorPoint = Vector2.new(0.5, 0)
-status.BackgroundTransparency = 1
-status.Text = "WAIT FOR WHITE ZONE"
-status.TextColor3 = Color3.new(1, 1, 1)
-status.TextSize = 14
-status.Font = Enum.Font.GothamBold
-status.Parent = main
-
--- Timing system
-local angle = 0
-local speed = 180
-local active = true
-local debounce = false
-
-local function isInsideTarget(a)
-    return a >= targetStart and a <= targetEnd
+local function arcDist(a, center)
+    local d = norm(a - center)
+    if d > 180 then d = 360 - d end
+    return d
 end
 
-local function attemptHit()
-    if not active or debounce then return end
+local function visibleChain(obj)
+    while obj do
+        if obj:IsA("GuiObject") and not obj.Visible then return false end
+        if obj:IsA("LayerCollector") then return obj.Enabled end
+        obj = obj.Parent
+    end
+    return true
+end
 
-    debounce = true
-    active = false
-
-    if isInsideTarget(angle) then
-        local middle = (targetStart + targetEnd) / 2
-        local difference = math.abs(angle - middle)
-
-        if difference <= 5 then
-            status.Text = "PERFECT!"
-            status.TextColor3 = Color3.fromRGB(50, 255, 100)
-        else
-            status.Text = "GOOD!"
-            status.TextColor3 = Color3.fromRGB(255, 220, 70)
+-- cari needle: elemen visible yang Rotation-nya berubah antar frame
+local rotCache = {}
+local function findNeedle(root)
+    for _, v in ipairs(root:GetDescendants()) do
+        if v:IsA("GuiObject") and v.Visible then
+            local prev = rotCache[v]
+            local cur = v.Rotation
+            rotCache[v] = cur
+            if prev and math.abs(cur - prev) > 0.5 then
+                return v
+            end
         end
-    else
-        status.Text = "MISS!"
-        status.TextColor3 = Color3.fromRGB(255, 55, 55)
+    end
+    return nil
+end
+
+-- cari zone: sibling yang Rotation tetap dan ukurannya ~ lingkaran penuh
+local function findZone(root, needle)
+    local best, bestScore = nil, math.huge
+    for _, v in ipairs(root:GetDescendants()) do
+        if v ~= needle and v:IsA("GuiObject") and v.Visible then
+            local s = math.abs(v.AbsoluteSize.X - needle.AbsoluteSize.X)
+            if s < bestScore then
+                best, bestScore = v, s
+            end
+        end
+    end
+    return best
+end
+
+local function press()
+    local j = CFG.JitterMin + math.random() * (CFG.JitterMax - CFG.JitterMin)
+    task.wait(j)
+    VIM:SendKeyEvent(true, CFG.PressKey, false, game)
+    task.wait(0.01)
+    VIM:SendKeyEvent(false, CFG.PressKey, false, game)
+end
+
+local function resetState()
+    state.frame, state.needle, state.zone = nil, nil, nil
+    state.lastAngle, state.speed, state.fired = nil, 0, false
+end
+
+RunService.Heartbeat:Connect(function(dt)
+    if not CFG.Enabled then resetState() return end
+
+    local gui = lp:FindFirstChild("PlayerGui")
+    if not gui then return end
+
+    -- cari frame skill check: container visible yang punya rotasi berubah
+    if not state.frame or not visibleChain(state.frame) then
+        resetState()
+        for _, root in ipairs(gui:GetChildren()) do
+            if root:IsA("ScreenGui") and root.Enabled then
+                local n = findNeedle(root)
+                if n then
+                    state.frame = n.Parent
+                    state.needle = n
+                    state.zone = findZone(state.frame, n)
+                    break
+                end
+            end
+        end
+        return
     end
 
-    task.wait(1.2)
+    local needle, zone = state.needle, state.zone
+    if not (needle and zone and needle.Parent) then resetState() return end
 
-    angle = 0
-    active = true
-    debounce = false
+    local angle = norm(needle.Rotation)
+    if state.lastAngle and dt > 0 then
+        local delta = norm(angle - state.lastAngle)
+        if delta > 180 then delta = delta - 360 end
+        local raw = delta / dt
+        state.speed = state.speed * (1 - CFG.Smoothing) + raw * CFG.Smoothing
+    end
+    state.lastAngle = angle
 
-    status.Text = "WAIT FOR WHITE ZONE"
-    status.TextColor3 = Color3.new(1, 1, 1)
-end
+    local predicted = norm(angle + state.speed * (CFG.LatencyMs / 1000))
+    local center = norm(zone.Rotation + CFG.ZoneArc / 2)
+    local half = CFG.ZoneArc / 2 - CFG.Tolerance
 
-hit.Activated:Connect(attemptHit)
-
-UIS.InputBegan:Connect(function(input, processed)
-    if processed then return end
-
-    if input.KeyCode == Enum.KeyCode.Space then
-        attemptHit()
+    local inside = arcDist(predicted, center) <= half
+    if inside and not state.fired then
+        state.fired = true
+        task.spawn(press)
+    elseif not inside then
+        state.fired = false
     end
 end)
 
-RunService.RenderStepped:Connect(function(dt)
-    if not active then return end
-
-    angle = (angle + speed * dt) % 360
-    needle.Rotation = angle
+UIS.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == CFG.ToggleKey then
+        CFG.Enabled = not CFG.Enabled
+    elseif input.KeyCode == CFG.DebugKey then
+        local gui = lp:FindFirstChild("PlayerGui")
+        if gui then
+            for _, v in ipairs(gui:GetDescendants()) do
+                if v:IsA("GuiObject") and v.Visible then
+                    print(v:GetFullName(), v.ClassName, v.Rotation)
+                end
+            end
+        end
+    end
 end)
