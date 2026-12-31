@@ -1,5 +1,5 @@
 do
--- Fly + panel UI, versi final (Luau, client-side)
+-- Fly + panel UI, versi CFrame (Luau, client-side)
 -- Jalankan lewat executor atau LocalScript.
 
 local Players = game:GetService("Players")
@@ -18,7 +18,7 @@ local CONFIG = {
 	UpKey = Enum.KeyCode.Space,
 	DownKey = Enum.KeyCode.LeftControl,
 	MaxConsecutiveErrors = 10,
-	RebuildCooldown = 0.25,   -- detik, jeda minimum membuat ulang BodyMovers
+	MaxDt = 0.1,   -- detik, batas langkah waktu supaya lonjakan frame tidak melempar karakter
 }
 
 local env = (getgenv and getgenv()) or _G
@@ -46,11 +46,7 @@ local state = {
 	holdDown = false,
 	root = nil,
 	hum = nil,
-	bv = nil,
-	bg = nil,
 	savedPlatformStand = nil,
-	rebuilds = 0,
-	lastRebuild = 0,
 	consecutiveErrors = 0,
 	lastError = "",
 	status = "Fly mati",
@@ -71,8 +67,6 @@ local function getParts()
 end
 
 local function teardown()
-	if state.bv then pcall(function() state.bv:Destroy() end) end
-	if state.bg then pcall(function() state.bg:Destroy() end) end
 	if state.hum and state.savedPlatformStand ~= nil then
 		pcall(function() state.hum.PlatformStand = state.savedPlatformStand end)
 	end
@@ -82,44 +76,28 @@ local function teardown()
 			state.root.AssemblyAngularVelocity = Vector3.zero
 		end)
 	end
-	state.bv, state.bg, state.hum, state.root, state.savedPlatformStand = nil, nil, nil, nil, nil
+	state.hum, state.root, state.savedPlatformStand = nil, nil, nil
 end
 
-local function createBodyVelocity(root)
-	local bv = Instance.new("BodyVelocity")
-	bv.Name = HttpService:GenerateGUID(false)
-	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-	bv.P = 1e4
-	bv.Velocity = Vector3.zero
-	bv.Parent = root
-	return bv
-end
-
-local function createBodyGyro(root)
-	local bg = Instance.new("BodyGyro")
-	bg.Name = HttpService:GenerateGUID(false)
-	bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-	bg.P = 9e4
-	bg.CFrame = root.CFrame
-	bg.Parent = root
-	return bg
-end
-
--- Vektor gerak horizontal, relatif kamera, panjang maksimal 1
+-- Mengembalikan (vektor gerak horizontal panjang maksimal 1, arah hadap datar atau nil)
 local function getMoveVector(hum, camera)
-	local dir = hum.MoveDirection
-	if dir.Magnitude > 0.01 then
-		return dir.Magnitude > 1 and dir.Unit or dir
-	end
-	if UserInputService:GetFocusedTextBox() then return Vector3.zero end
-
 	local cf = camera.CFrame
 	local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
 	if look.Magnitude < 1e-3 then
 		look = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
 	end
-	if look.Magnitude < 1e-3 then return Vector3.zero end
-	look = look.Unit
+	if look.Magnitude < 1e-3 then
+		look = nil
+	else
+		look = look.Unit
+	end
+
+	local dir = hum.MoveDirection
+	if dir.Magnitude > 0.01 then
+		return (dir.Magnitude > 1 and dir.Unit or dir), look
+	end
+	if not look or UserInputService:GetFocusedTextBox() then return Vector3.zero, look end
+
 	-- right = look x up, dihitung eksplisit supaya tidak bergantung pitch kamera
 	local right = look:Cross(Vector3.yAxis)
 
@@ -129,12 +107,12 @@ local function getMoveVector(hum, camera)
 	if UserInputService:IsKeyDown(Enum.KeyCode.D) then v += right end
 	if UserInputService:IsKeyDown(Enum.KeyCode.A) then v -= right end
 	if v.Magnitude > 1 then v = v.Unit end
-	return v
+	return v, look
 end
 
-local function reconcile()
+local function reconcile(dt)
 	if not state.wanted then
-		if state.root or state.bv or state.bg then teardown() end
+		if state.root then teardown() end
 		state.status = "Fly mati"
 		return
 	end
@@ -159,19 +137,6 @@ local function reconcile()
 	end
 	state.hum = hum
 
-	local now = os.clock()
-	local needBv = (not state.bv) or state.bv.Parent ~= root
-	local needBg = (not state.bg) or state.bg.Parent ~= root
-	if (needBv or needBg) and (now - state.lastRebuild) >= CONFIG.RebuildCooldown then
-		local hadBefore = state.bv ~= nil or state.bg ~= nil
-		if state.bv then pcall(function() state.bv:Destroy() end) end
-		if state.bg then pcall(function() state.bg:Destroy() end) end
-		state.bv = createBodyVelocity(root)
-		state.bg = createBodyGyro(root)
-		state.lastRebuild = now
-		if hadBefore then state.rebuilds += 1 end
-	end
-
 	if not hum.PlatformStand then hum.PlatformStand = true end
 	if hum.Sit then hum.Sit = false end
 
@@ -180,19 +145,26 @@ local function reconcile()
 	if state.holdUp or (not typing and UserInputService:IsKeyDown(CONFIG.UpKey)) then vertical += 1 end
 	if state.holdDown or (not typing and UserInputService:IsKeyDown(CONFIG.DownKey)) then vertical -= 1 end
 
-	local velocity = getMoveVector(hum, camera) * state.speed + Vector3.new(0, vertical * state.speed, 0)
+	local move, flatLook = getMoveVector(hum, camera)
+	local velocity = move * state.speed + Vector3.new(0, vertical * state.speed, 0)
+	local step = velocity * math.min(dt, CONFIG.MaxDt)
+	local pos = root.Position + step
 
-	if state.bv and state.bv.Parent == root then state.bv.Velocity = velocity end
-	if state.bg and state.bg.Parent == root then state.bg.CFrame = camera.CFrame end
-	root.AssemblyLinearVelocity = velocity
+	-- Nolkan fisika tiap frame supaya gravitasi dan momentum tidak menumpuk, lalu geser lewat CFrame
+	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
+	if flatLook then
+		root.CFrame = CFrame.lookAt(pos, pos + flatLook)
+	else
+		root.CFrame = CFrame.new(pos) * (root.CFrame - root.CFrame.Position)
+	end
 
 	state.status = "Aktif"
 end
 
-local function onStep()
+local function onStep(dt)
 	if not alive then return end
-	local ok, err = pcall(reconcile)
+	local ok, err = pcall(reconcile, dt)
 	if ok then
 		state.consecutiveErrors = 0
 		return
@@ -209,8 +181,6 @@ local function onStep()
 	end
 end
 
--- Stepped (sebelum fisika) dan Heartbeat (sesudah fisika): kecepatan ditegaskan dua kali per frame
-track(RunService.Stepped:Connect(onStep))
 track(RunService.Heartbeat:Connect(onStep))
 
 -- ============ UI ============
@@ -429,7 +399,7 @@ updateUI = function()
 		ui.flyButton.BackgroundColor3 = Color3.fromRGB(90, 90, 100)
 	end
 	ui.speedLabel.Text = "Speed: " .. tostring(state.speed)
-	ui.statusLabel.Text = string.format("%s | dibuat ulang: %d", state.status, state.rebuilds)
+	ui.statusLabel.Text = state.status
 end
 
 -- Hotkey (diabaikan hanya bila sedang mengetik di TextBox)
