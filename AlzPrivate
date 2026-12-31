@@ -1,44 +1,18 @@
---[[
-    AllHack Hub · https://allhack.net/hub/
-    One menu for every Roblox script on AllHack. It finds the game you are in and lists its scripts; one tap runs one.
-
-    This file is readable on purpose: no obfuscation, nothing hidden. It only
-      * downloads the script list from allhack.net/hubdata/ (the same scripts as on allhack.net, credited to their makers)
-      * checks your key at ahlink.pages.dev/api/key (a random device id made below + the key, nothing else)
-      * tells ahlink.pages.dev/api/hub what happens in it, so we can see what works: hub started, game found,
-        key tapped / ok, script run, failed, rated or starred (with the game, the script's name, your executor's name, phone or not, the hub's version and style)
-      * for a game it does not know: tells us that game's Roblox number and name, so we can add it
-      * keeps that random id, your key, your settings, your favourites and the scripts you used last in the folder
-        "AllHackHub" of your executor
-      * opens itself again after a server switch, if your executor can do that (Settings turns it off)
-      * runs a script when YOU tap Run
-      * "Game tools", only when YOU tap one: joins a server again or another one (it asks games.roblox.com for the list of
-        servers), keeps you online while you stand still, turns off shadows and effects, copies the line that starts this hub
-    A key comes from https://ahlink.pages.dev/?hub=<your id> and works for 2 days. While you get it, the hub asks that
-    site every few seconds whether your key is ready and then opens by itself. The ads on that page keep AllHack free.
-    A Lifetime key (allhack.net/hub/lifetime/) is checked at the same address and does not run out.
-]]
-
-local VERSION = "2.4"
-local SITE = "https://allhack.net"
-local KEYSITE = "https://ahlink.pages.dev"
-local DISCORD = "https://discord.gg/fgk2G3ddP"
+-- AllHack Hub 3.0 (rombakan dari 2.4): tanpa key, satu gaya, semua koneksi event dibersihkan saat window dihancurkan.
+-- BELUM dijalankan di executor / Roblox. Format data (games.json, g/<slug>.json) diambil dari kode 2.4.
+do
+local VERSION = "3.0"
+local SITE = ""   -- ISI: base URL hub, tanpa "/" di akhir, mis. "https://contoh.net"
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
-local ROBLOX_SETTINGS = settings          -- Roblox's own function; below, "settings" is our window
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local LP = Players.LocalPlayer
-
 local G = (getgenv and getgenv()) or _G
-if G.AllHackHub then pcall(function() G.AllHackHub:Destroy() end) end
--- started again by our own Settings to change the style: what the old window knew (see setStyle)
-local KEEP = type(G.AllHackRestyle) == "table" and G.AllHackRestyle or nil
-G.AllHackRestyle = nil
 
----------------------------------------------------------------- helpers
+---------------------------------------------------------------- http + file
 local function httpGet(url)
     local ok, body = pcall(function() return game:HttpGet(url) end)
     if ok and type(body) == "string" then return body end
@@ -49,17 +23,15 @@ local function httpGet(url)
     end
     return nil
 end
-
 local function getJSON(url)
     local body = httpGet(url)
     if not body then return nil end
-    local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-    return ok and data or nil
+    local ok, d = pcall(function() return HttpService:JSONDecode(body) end)
+    return ok and d or nil
 end
 
 local FS = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 local DIR = "AllHackHub"
--- an executor without files: remembered until the game is closed
 local MEM = type(G.AllHackMem) == "table" and G.AllHackMem or {}
 G.AllHackMem = MEM
 local function fread(name)
@@ -74,8 +46,6 @@ local function fwrite(name, text)
         writefile(DIR .. "/" .. name, text)
     end)
 end
-
--- small lists kept on this device (favourites, used scripts ...); a broken file counts as empty
 local function jread(name)
     local raw = fread(name)
     if type(raw) ~= "string" or raw == "" then return {} end
@@ -87,529 +57,248 @@ local function jwrite(name, data)
     if ok then fwrite(name, s) end
 end
 
-local function randomId(n)
-    local chars, out, rng = "abcdefghijklmnopqrstuvwxyz0123456789", {}, Random.new()
-    for i = 1, n do
-        local k = rng:NextInteger(1, #chars)
-        out[i] = chars:sub(k, k)
-    end
-    return table.concat(out)
+---------------------------------------------------------------- data (dimuat SEBELUM window lama dihancurkan)
+-- SITE kosong = MODE DEMO: data contoh di bawah, tanpa server. Skrip demo hanya print/warn, tidak menyentuh game.
+local DEMO = SITE == ""
+local DEMO_SCRIPTS = {
+    demo = {
+        {t = "Demo: Auto Farm", c = 'print("[demo] Auto Farm")', k = true, by = "demo", top = true, w = {1, 12}},
+        {t = "Demo: Teleport Menu", c = 'print("[demo] Teleport Menu")', k = true, by = "demo"},
+        {t = "Demo: ESP Players", c = 'print("[demo] ESP")', k = false, by = "demo"},
+        {t = "Demo: Old Script", c = 'print("[demo] old")', k = true, old = true, by = "demo"},
+        {t = "Demo: Error Test", c = 'error("sengaja error untuk tes toast")', k = true, by = "demo"},
+    },
+    universal = {
+        {t = "Universal: Infinite Jump", c = 'print("[demo] infinite jump")', k = true, by = "demo"},
+        {t = "Universal: Fly", c = 'print("[demo] fly")', k = false, by = "demo"},
+    },
+}
+local INDEX
+if DEMO then
+    INDEX = {universal = "universal", v = "demo", games = {
+        {s = "demo", n = "Demo Game", c = 5, k = 4, p = {}},
+        {s = "universal", n = "Universal", c = 2, k = 1, p = {}},
+    }}
+else
+    INDEX = getJSON(SITE .. "/hubdata/games.json?v=" .. tostring(os.time() // 600))
+end
+if not INDEX or type(INDEX.games) ~= "table" then
+    warn("[AllHack Hub] tidak bisa memuat games.json; window lama (kalau ada) dibiarkan.")
+    return
 end
 
--- a random id for this executor, never a hardware id: the key belongs to it
-local DEVICE = fread("id.txt")
-if type(DEVICE) ~= "string" or not DEVICE:match("^[a-z0-9]+$") or #DEVICE < 16 or #DEVICE > 40 then
-    DEVICE = randomId(24)
-    fwrite("id.txt", DEVICE)
-end
-local KEY_LINK = KEYSITE .. "/?hub=" .. DEVICE
+if G.AllHackHub then pcall(function() G.AllHackHub:Destroy() end) end
 
-local function copy(text)
-    local f = setclipboard or toclipboard or set_clipboard or (Clipboard and Clipboard.set)
-    if f then return pcall(f, text) end
-    return false
-end
-
-local function commas(n)
-    local s = tostring(math.floor(n))
-    while true do
-        local k
-        s, k = s:gsub("^(%d+)(%d%d%d)", "%1,%2")
-        if k == 0 then break end
-    end
+---------------------------------------------------------------- bahasa
+local TXT = {
+    en = {games = "All games", this = "This game", universal = "Universal", favs = "Favourites", tools = "Tools", settings = "Settings",
+          search = "Search scripts...", nokey = "No key", sort_best = "Best", sort_az = "A-Z", run = "Run", loading = "Loading...",
+          none = "Nothing found.", favempty = "No favourites yet. Tap the star on a script.", running = "Running: {1}",
+          fail_load = "Script could not load: {1}", fail_run = "Script error: {1}", no_exec = "This executor has no loadstring.",
+          scripts = "{1} scripts", accent = "Accent colour", togglekey = "Hide/show key", rejoin = "Rejoin this server", hop = "Join another server",
+          awake = "Anti-AFK", wait = "Teleporting...", tfail = "Teleport failed.", not_found = "Game not in the list yet - pick one in All games.",
+          proven = "worked for players", old = "may not work", nokey_tag = "no key", ownkey = "own key"},
+    id = {games = "Semua game", this = "Game ini", universal = "Universal", favs = "Favorit", tools = "Alat", settings = "Pengaturan",
+          search = "Cari skrip...", nokey = "Tanpa key", sort_best = "Terbaik", sort_az = "A-Z", run = "Jalankan", loading = "Memuat...",
+          none = "Tidak ditemukan.", favempty = "Belum ada favorit. Ketuk bintang pada skrip.", running = "Menjalankan: {1}",
+          fail_load = "Skrip gagal dimuat: {1}", fail_run = "Error skrip: {1}", no_exec = "Executor ini tidak punya loadstring.",
+          scripts = "{1} skrip", accent = "Warna aksen", togglekey = "Tombol sembunyi/tampil", rejoin = "Masuk ulang server ini", hop = "Pindah server lain",
+          awake = "Anti-AFK", wait = "Berpindah...", tfail = "Teleport gagal.", not_found = "Game belum ada di daftar - pilih di Semua game.",
+          proven = "berhasil untuk pemain", old = "mungkin tidak jalan", nokey_tag = "tanpa key", ownkey = "key sendiri"},
+}
+local LANG = "en"
+pcall(function() if tostring(LP.LocaleId or ""):sub(1, 2):lower() == "id" then LANG = "id" end end)
+local function t(k, a)
+    local s = (TXT[LANG] and TXT[LANG][k]) or TXT.en[k] or k
+    if a ~= nil then s = s:gsub("{1}", function() return tostring(a) end) end
     return s
 end
 
--- the style (owner, 2026-12-22): "side" for everybody, "calm" or "classic" (the look until 2.0) if the player picks it in
--- Settings. by(...) = the value for the style in use; FLAT = one accent colour, no gradients and frames
-local LOOKS = {"side", "calm", "classic"}
-local LOOK = fread("look.txt")
-if type(LOOK) ~= "string" or not table.find(LOOKS, LOOK) then LOOK = "side" end
-local SIDE, CALM, FLAT = LOOK == "side", LOOK == "calm", LOOK ~= "classic"
-local function by(side, calm, classic)
-    if SIDE then return side elseif CALM then return calm end
-    return classic
-end
-
--- usage statistics (functions/api/hub.js on ahlink.pages.dev): never blocks the menu, never shows an error
-local EXEC = ""
-pcall(function() if identifyexecutor then EXEC = tostring((identifyexecutor())) elseif getexecutorname then EXEC = tostring(getexecutorname()) end end)
-local PHONE, PORT = false, false        -- PORT = a phone held upright: a narrow window with everything below each other
-pcall(function()
-    -- some phones say they have a keyboard: a touch screen this low is a phone all the same
-    local v = workspace.CurrentCamera.ViewportSize
-    local low = math.min(v.X, v.Y)
-    PHONE = UIS.TouchEnabled and (not UIS.KeyboardEnabled or (low > 100 and low < 500))
-    PORT = PHONE and v.X < v.Y and v.X < 560
-end)
-local function track(e, g, x, t)
-    task.spawn(function()
-        local url = KEYSITE .. "/api/hub?e=" .. e .. "&h=" .. DEVICE .. "&g=" .. HttpService:UrlEncode(tostring(g or ""))
-            .. "&x=" .. tostring(x or 0) .. "&t=" .. HttpService:UrlEncode(tostring(t or ""):sub(1, 80))
-            .. "&ex=" .. HttpService:UrlEncode(EXEC:sub(1, 40)) .. "&m=" .. (PHONE and "1" or "0") .. "&v=" .. VERSION .. "." .. table.find(LOOKS, LOOK)
-        pcall(httpGet, url)
-    end)
-end
-
-local function norm(s) return (tostring(s or ""):lower():gsub("[^%w]", "")) end
-
----------------------------------------------------------------- look (allhack.net colours)
+---------------------------------------------------------------- UI helpers
 local rgb = Color3.fromRGB
-local C = {
-    bg = by(rgb(13, 16, 23), rgb(17, 17, 20), rgb(7, 10, 15)),
-    panel = by(rgb(22, 27, 37), rgb(28, 28, 33), rgb(16, 22, 32)),
-    panel2 = by(rgb(28, 34, 46), rgb(28, 28, 33), rgb(11, 17, 26)),
-    side = by(rgb(18, 22, 31), rgb(17, 17, 20), rgb(11, 17, 26)),          -- the bar on the left, tabs that are not open
-    line = by(rgb(30, 39, 53), rgb(38, 38, 44), rgb(30, 39, 53)),
-    text = by(rgb(232, 238, 247), rgb(240, 240, 244), rgb(232, 238, 247)),
-    muted = by(rgb(135, 150, 171), rgb(150, 150, 162), rgb(135, 150, 171)),
-    hover = by(rgb(23, 32, 46), rgb(28, 28, 33), rgb(23, 32, 46)),
-    ok = rgb(34, 197, 94), warn = rgb(245, 158, 11), bad = rgb(239, 68, 68), white = Color3.new(1, 1, 1),
-}
--- the accent colour (owner, 2026-12-22: the player picks one in Settings, blue for everybody else): a1 = buttons, a2 = lighter,
--- for words, g2 = the end of a gradient. None is the same as ok / warn / bad: recolor() finds the old ones by their value
-local ACCENTS = {{"blue", rgb(59, 130, 246), by(rgb(96, 165, 250), rgb(125, 176, 255), rgb(6, 182, 212))}, {"purple", rgb(147, 51, 234), rgb(192, 132, 252)},
-                 {"red", rgb(220, 38, 38), rgb(248, 113, 113)}, {"green", rgb(21, 128, 61), rgb(74, 222, 128)},
-                 {"orange", rgb(234, 88, 12), rgb(251, 146, 60)}, {"pink", rgb(219, 39, 119), rgb(244, 114, 182)}}
-local ACCENT = fread("accent.txt")
-local function setAccent(name)
-    local a = ACCENTS[1]
-    for _, x in ipairs(ACCENTS) do if x[1] == name then a = x end end
-    ACCENT, C.a1, C.a2 = a[1], a[2], a[3]
-    C.g2 = a == ACCENTS[1] and C.a2 or C.a1:Lerp(C.a2, 0.4)
-    C.sel = CALM and rgb(42, 42, 49) or not FLAT and C.a1 or a == ACCENTS[1] and rgb(37, 58, 99) or C.bg:Lerp(C.a1, 0.42)      -- the open tab, step numbers
-end
-setAccent(ACCENT)
+local C = {bg = rgb(13, 16, 23), panel = rgb(22, 27, 37), panel2 = rgb(28, 34, 46), side = rgb(18, 22, 31), line = rgb(30, 39, 53),
+           text = rgb(232, 238, 247), muted = rgb(135, 150, 171), ok = rgb(34, 197, 94), warn = rgb(245, 158, 11), bad = rgb(239, 68, 68),
+           white = Color3.new(1, 1, 1), star_off = rgb(62, 76, 97)}
+local ACC = {blue = rgb(59, 130, 246), purple = rgb(147, 51, 234), red = rgb(220, 38, 38), green = rgb(21, 128, 61),
+             orange = rgb(234, 88, 12), pink = rgb(219, 39, 119)}
+local ACC_ORDER = {"blue", "purple", "red", "green", "orange", "pink"}
+local accent = fread("accent.txt")
+if not ACC[accent] then accent = "blue" end
 local BOLD, REG = Enum.Font.GothamBold, Enum.Font.Gotham
+
+local PHONE = false
+pcall(function()
+    local v = workspace.CurrentCamera.ViewportSize
+    PHONE = UIS.TouchEnabled and (not UIS.KeyboardEnabled or math.min(v.X, v.Y) < 500)
+end)
 
 local function new(class, props, kids)
     local o = Instance.new(class)
-    for k, v in pairs(props or {}) do
-        if k ~= "Parent" then o[k] = v end
-    end
+    for k, v in pairs(props or {}) do if k ~= "Parent" then o[k] = v end end
     for _, kid in ipairs(kids or {}) do kid.Parent = o end
     if props and props.Parent then o.Parent = props.Parent end
     return o
 end
 local function corner(r) return new("UICorner", {CornerRadius = UDim.new(0, r)}) end
 local function stroke(col, th) return new("UIStroke", {Color = col or C.line, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}) end
-local function grad(rot) return new("UIGradient", {Color = ColorSequence.new(C.a1, FLAT and C.a1 or C.g2), Rotation = rot or 20}) end
-local function frame() return not FLAT and stroke(C.line) or nil end       -- the thin frame around things, classic only
-local function paintTab(b, on)
-    b.BackgroundColor3 = on and C.sel or C.side
-    b.TextColor3 = (on or not FLAT) and C.white or C.muted
+local function pad(a, r, b, l)
+    return new("UIPadding", {PaddingTop = UDim.new(0, a), PaddingRight = UDim.new(0, r or a), PaddingBottom = UDim.new(0, b or a), PaddingLeft = UDim.new(0, l or r or a)})
 end
-local function pad(t, r, b, l)
-    return new("UIPadding", {PaddingTop = UDim.new(0, t), PaddingRight = UDim.new(0, r or t),
-                             PaddingBottom = UDim.new(0, b or t), PaddingLeft = UDim.new(0, l or r or t)})
+local function label(p)
+    p.BackgroundTransparency = 1
+    p.Font = p.Font or REG
+    p.TextSize = p.TextSize or 14
+    p.TextColor3 = p.TextColor3 or C.text
+    p.TextXAlignment = p.TextXAlignment or Enum.TextXAlignment.Left
+    return new("TextLabel", p)
 end
-local function label(props)
-    props.BackgroundTransparency = 1
-    props.Font = props.Font or REG
-    props.TextColor3 = props.TextColor3 or C.text
-    props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
-    props.TextWrapped = props.TextWrapped ~= false
-    return new("TextLabel", props)
+
+local gui = new("ScreenGui", {Name = "AllHackHub", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+                              IgnoreGuiInset = true, DisplayOrder = 999})
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+local parent
+pcall(function() parent = gethui and gethui() end)
+if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
+gui.Parent = parent or LP:WaitForChild("PlayerGui")
+G.AllHackHub = gui
+
+-- semua koneksi event lewat sini: diputus otomatis saat gui dihancurkan (perbaikan kebocoran di 2.4)
+local conns = {}
+local function bind(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(conns, c)
+    return c
 end
+gui.Destroying:Connect(function()
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    table.clear(conns)
+end)
+
+-- warna aksen: objek yang memakainya didaftarkan, tidak perlu menebak lewat nilai warna
+local bound = {}
+local function accented(obj, prop)
+    table.insert(bound, {obj, prop})
+    obj[prop] = ACC[accent]
+    return obj
+end
+local function setAccent(name)
+    accent = name
+    fwrite("accent.txt", name)
+    for i = #bound, 1, -1 do
+        local b = bound[i]
+        if b[1]:IsDescendantOf(gui) then b[1][b[2]] = ACC[name] else table.remove(bound, i) end
+    end
+end
+
 local function button(text, props, primary)
     props = props or {}
+    props.Text = text
     props.Font = BOLD
-    props.TextSize = props.TextSize or 15
+    props.TextSize = props.TextSize or 14
     props.TextColor3 = C.white
     props.AutoButtonColor = false
-    props.BackgroundColor3 = primary and C.white or C.panel2
-    local b
-    if primary then
-        -- a UIGradient colours the button's OWN text as well: blue words on a blue button, invisible (owner's test in
-        -- Roblox, 2026-12-09). So the gradient stays on the button and its words go on a plain label inside it.
-        props.Text = ""
-        b = new("TextButton", props, {corner(FLAT and 8 or 10), grad(15)})
-        new("TextLabel", {Parent = b, Name = "Txt", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = text,
-                          Font = BOLD, TextSize = props.TextSize, TextColor3 = C.white})
-    else
-        props.Text = text
-        b = new("TextButton", props, {corner(FLAT and 8 or 10), frame()})
-    end
-    b.MouseEnter:Connect(function() TweenService:Create(b, TweenInfo.new(0.12), {BackgroundTransparency = 0.12}):Play() end)
-    b.MouseLeave:Connect(function() TweenService:Create(b, TweenInfo.new(0.12), {BackgroundTransparency = 0}):Play() end)
+    props.BackgroundColor3 = C.panel2
+    local b = new("TextButton", props, {corner(8)})
+    if primary then accented(b, "BackgroundColor3") end
     return b
 end
 
-local function setText(b, text)     -- a button's words, wherever they are drawn
-    local l = b:FindFirstChild("Txt")
-    if l then l.Text = text else b.Text = text end
-end
-
-local function draggable(handle, target)
-    local dragging, start, startPos
-    handle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, start, startPos = true, input.Position, target.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
+local function draggable(handle, target, onTap)
+    local dragging, moved, start, startPos = false, false, nil, nil
+    bind(handle.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, moved, start, startPos = true, false, i.Position, target.Position
         end
     end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - start
-            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    bind(UIS.InputChanged, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            end
+        end
+    end)
+    bind(UIS.InputEnded, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            if not moved and onTap then onTap() end
         end
     end)
 end
 
 ---------------------------------------------------------------- window
-local parent
-pcall(function() parent = gethui and gethui() end)
-if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
-if not parent then parent = LP:WaitForChild("PlayerGui") end
-
-local gui = new("ScreenGui", {Name = "AllHackHub", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                              IgnoreGuiInset = true, DisplayOrder = 999})
-pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
-gui.Parent = parent
-G.AllHackHub = gui
-
--- phones (2026-12-14): Roblox on a phone is wide and short (about 800 x 360 with a 58 px top bar), so the window is
--- shorter there (the key screen leaves out the 3 locked lines) and sits below Roblox's top bar: bigger text, and the
--- close / minimise buttons are never under Roblox's own buttons
--- computers have room (owner, 2026-12-22): the key screen is 480 high, the menu up to 640, as much as fits on the screen
-local SB = PHONE and 176 or 196           -- style "side": the bar on the left
-local BAR = SIDE and not PORT
-local W, H = PORT and 430 or SIDE and not PHONE and 760 or 620, PORT and 600 or PHONE and 336 or 480
-local TALL = false              -- true = the menu, false = the key screen
+local W, H, SB = 640, 420, 140
 local win = new("Frame", {Parent = gui, Size = UDim2.fromOffset(W, H), Position = UDim2.fromScale(0.5, 0.5),
-                          AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.bg, BorderSizePixel = 0,
-                          ClipsDescendants = true}, {corner(16), stroke(C.line)})
+                          AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true},
+                  {corner(14), stroke(C.line)})
 local scale = new("UIScale", {Parent = win})
-local sideBar = new("Frame", {Parent = win, Size = UDim2.new(0, SB, 1, 0), BackgroundColor3 = C.side, BorderSizePixel = 0, Visible = false},
-                    {corner(16), new("Frame", {Size = UDim2.new(0, 20, 1, 0), Position = UDim2.new(1, -20, 0, 0), BackgroundColor3 = C.side,
-                                               BorderSizePixel = 0})})
 local function rescale()
     local cam = workspace.CurrentCamera
     local v = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local top = 0
-    pcall(function() top = game:GetService("GuiService"):GetGuiInset().Y end)
-    -- very big screens: everything a bit bigger. Big phones: not bigger than needed, so some of the game stays in sight
-    local most = PHONE and (v.Y < 600 and 1.05 or 1.15) or math.clamp(v.Y / 900, 1.15, 1.6)
-    local k = math.clamp(math.min((v.X - (PHONE and 16 or 24)) / (PHONE and not PORT and 620 or W), (v.Y - top - (PHONE and 10 or 16)) / (PORT and 600 or PHONE and H or 480)), 0.5, most)
-    scale.Scale = k
-    if PHONE and not PORT then                       -- today's phones are long: use some of that, but stay clear of the camera hole
-        W = math.clamp(math.floor((v.X - 120) / k), 620, 700)
-        win.Size = UDim2.fromOffset(W, H)
-    elseif PORT then                                 -- upright there is a lot of height: longer lists
-        H = TALL and math.clamp(math.floor((v.Y - top) * 0.82 / k), 600, 740) or 600
-        win.Size = UDim2.fromOffset(W, H)
-    else
-        H = TALL and math.clamp(math.floor((v.Y - top) * 0.88 / k), 480, 640) or 480
-        win.Size = UDim2.fromOffset(W, H)
-    end
-    win.Position = UDim2.new(0.5, 0, 0.5, top / 2)
+    scale.Scale = math.clamp(math.min((v.X - 16) / W, (v.Y - 16) / H), 0.5, PHONE and 1.0 or 1.3)
 end
 rescale()
-local function tallWindow(on)
-    if TALL ~= on then TALL = on; rescale() end
-    sideBar.Visible = BAR and on
-end
-pcall(function() workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale) end)
+pcall(function() bind(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), rescale) end)
 
--- a soft glow at the top, like the site
-if not FLAT then
-    new("Frame", {Parent = win, Size = UDim2.new(1, 0, 0, 120), BackgroundColor3 = C.a2, BackgroundTransparency = 0.9,
-                  BorderSizePixel = 0}, {new("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(0.2, 1)})})
-end
+local header = new("Frame", {Parent = win, Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = C.side, BorderSizePixel = 0})
+label({Parent = header, Text = "AllHack Hub", Font = BOLD, TextSize = 16, Size = UDim2.new(0, 160, 1, 0), Position = UDim2.fromOffset(16, 0)})
+label({Parent = header, Text = "v" .. VERSION .. (DEMO and " demo" or ""), TextSize = 11, TextColor3 = C.muted, Size = UDim2.new(0, 60, 1, 0), Position = UDim2.fromOffset(112, 2)})
+draggable(header, win)
 
--- the marks of our logo (allhack.net favicon.svg: dark "[ ]" with a dot on the blue tile), drawn into a square of
--- `size` px. Each bracket is one rounded square with a dark outline, cut to its left / right part.
-local DARK = Color3.fromRGB(4, 16, 28)
-local function logoMarks(tile, size)
-    local k = size / 32
-    for side = 0, 1 do
-        local x0 = side == 0 and 0 or 19 * k
-        local clip = new("Frame", {Parent = tile, BackgroundTransparency = 1, ClipsDescendants = true,
-                                   Size = UDim2.fromOffset(13 * k, size), Position = UDim2.fromOffset(x0, 0)})
-        new("Frame", {Parent = clip, BackgroundTransparency = 1, Size = UDim2.fromOffset(13.6 * k, 13.6 * k),
-                      Position = UDim2.fromOffset(9.2 * k - x0, 9.2 * k)}, {corner(math.max(1, math.floor(2 * k))), stroke(DARK, 2.4 * k)})
-    end
-    new("Frame", {Parent = tile, Size = UDim2.fromOffset(5.2 * k, 5.2 * k), Position = UDim2.fromScale(0.5, 0.5),
-                  AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = DARK, BorderSizePixel = 0}, {corner(99)})
-end
+local bubble = new("TextButton", {Parent = gui, Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0, 18, 0.5, -20),
+                                  Text = "AH", Font = BOLD, TextSize = 14, TextColor3 = C.white, AutoButtonColor = false, Visible = false},
+                   {corner(20)})
+accented(bubble, "BackgroundColor3")
+local function showWindow(on) win.Visible = on; bubble.Visible = not on end
+draggable(bubble, bubble, function() showWindow(true) end)   -- klik hanya jika tidak digeser
 
--- header: logo, name, close / minimise
-local header = new("Frame", {Parent = win, Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1})
-local tile = new("Frame", {Parent = header, Size = by(UDim2.fromOffset(28, 28), UDim2.fromOffset(32, 32), UDim2.fromOffset(32, 32)),
-                           Position = by(UDim2.fromOffset(14, 12), UDim2.fromOffset(16, 10), UDim2.fromOffset(16, 10)),
-                           BackgroundColor3 = C.white}, {corner(9), grad(35)})
-logoMarks(tile, SIDE and 28 or 32)
-local title = new("Frame", {Parent = header, Size = UDim2.new(0, 160, 0, 52), Position = UDim2.fromOffset(SIDE and 50 or 56, 0),
-                            BackgroundTransparency = 1})
-new("UIListLayout", {Parent = title, FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
-                     VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder})
-label({Parent = title, Text = "AllHack.net", Font = BOLD, TextSize = SIDE and 14 or 19, Size = UDim2.fromOffset(0, 52), LayoutOrder = 1,
-       AutomaticSize = Enum.AutomaticSize.X, TextWrapped = false})
-local hubWord = label({Parent = title, Text = "Hub", Font = BOLD, TextSize = SIDE and 14 or 19, Size = UDim2.fromOffset(0, 52), LayoutOrder = 2,
-                       AutomaticSize = Enum.AutomaticSize.X, TextColor3 = C.white, TextWrapped = false})
-grad(0).Parent = hubWord
--- language (owner, 2026-12-09): the player's Roblox language if we have it, switchable with the button in the header.
--- The words come from allhack.net with the game list (hubdata/games.json "tx", money_maker/roblox_hub/texts.json).
-local LANGS = {"en", "es", "pt", "id", "ru"}
-local TX = {}
-local LANG = fread("lang.txt")
-if type(LANG) ~= "string" or not table.find(LANGS, LANG) then
-    LANG = "en"
-    pcall(function()
-        local l = tostring(LP.LocaleId or ""):sub(1, 2):lower()
-        if table.find(LANGS, l) then LANG = l end
-    end)
-end
-local function t(k, a, b)
-    local s = (TX[LANG] and TX[LANG][k]) or (TX.en and TX.en[k]) or k
-    s = s:gsub("{1}", function() return tostring(a) end)
-    s = s:gsub("{2}", function() return tostring(b) end)
-    return s
-end
-local rerender = function() end      -- draws the current screen again after a language change
-
--- header controls (owner, 2026-12-09: cleaner, like other hubs): drawn icons instead of letters, a search field and a
--- language dropdown
-local REST = FLAT and 1 or 0.35          -- how see-through they are
-local function headBtn(w, x, danger)
-    local b = new("TextButton", {Parent = header, Size = UDim2.fromOffset(w, PHONE and 38 or 30), Position = UDim2.new(1, x, 0, PHONE and 7 or 11), Text = "",
-                                 AutoButtonColor = false, BackgroundColor3 = C.panel2, BackgroundTransparency = REST},
-                  {corner(8), frame()})
-    b.MouseEnter:Connect(function()
-        TweenService:Create(b, TweenInfo.new(0.12), {BackgroundTransparency = 0,
-            BackgroundColor3 = danger and Color3.fromRGB(127, 29, 29) or C.panel2}):Play()
-    end)
-    b.MouseLeave:Connect(function()
-        TweenService:Create(b, TweenInfo.new(0.12), {BackgroundTransparency = REST, BackgroundColor3 = C.panel2}):Play()
-    end)
+local function headBtn(txt, x, col)
+    local b = button(txt, {Parent = header, Size = UDim2.fromOffset(30, 28), Position = UDim2.new(1, x, 0, 8), TextSize = 16})
+    if col then b.BackgroundColor3 = col end
     return b
 end
-local function bar(parent, w, rot, dx, dy, col)
-    return new("Frame", {Parent = parent, Size = UDim2.fromOffset(w, 2), AnchorPoint = Vector2.new(0.5, 0.5),
-                         Position = UDim2.new(0.5, dx or 0, 0.5, dy or 0), Rotation = rot or 0,
-                         BackgroundColor3 = col or C.text, BorderSizePixel = 0}, {corner(1)})
-end
-local closeBtn = headBtn(PHONE and 38 or 30, PHONE and -48 or -46, true)       -- bigger on phones: fingers
-bar(closeBtn, 14, 45)
-bar(closeBtn, 14, -45)
-local minBtn = headBtn(PHONE and 38 or 30, PHONE and -88 or -82)
-bar(minBtn, 12, 0)
-local langBtn = headBtn(56, PHONE and -146 or -144)
-local langCode = label({Parent = langBtn, Text = LANG:upper(), Font = BOLD, TextSize = 12, Size = UDim2.new(1, -22, 1, 0),
-                        Position = UDim2.fromOffset(10, 0), TextWrapped = false})
-bar(langBtn, 6, 45, 15, 0, C.muted).Position = UDim2.new(1, -18, 0.5, 0)
-bar(langBtn, 6, -45, 15, 0, C.muted).Position = UDim2.new(1, -14, 0.5, 0)
--- settings on the key screen (owner, 2026-12-22: change the style without a key); the menu has its own button for it
-local gearBtn = headBtn(PHONE and 38 or 30, PHONE and -186 or -180)
-gearBtn.Visible = false
-for i = 0, 3 do
-    local tooth = bar(gearBtn, 16, i * 45, 0, 0, C.muted)
-    tooth.Size = UDim2.fromOffset(16, 4)
-end
-for d, col in pairs({[12] = C.muted, [5] = C.bg}) do
-    new("Frame", {Parent = gearBtn, Size = UDim2.fromOffset(d, d), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5),
-                  BackgroundColor3 = col, BorderSizePixel = 0, ZIndex = d == 5 and 3 or 2}, {corner(99)})
-end
-
--- search field (shown on the script / game lists only)
-local hsearch = new("TextBox", {Parent = header, Size = UDim2.new(1, PORT and -32 or (BAR and -SB - 168 or -384) - (PHONE and 6 or 0), 0, PORT and 36 or 30),
-                                Position = UDim2.fromOffset(PORT and 16 or BAR and SB + 14 or 228, PORT and 58 or 11), ZIndex = 2,
-                                BackgroundColor3 = C.panel2, BackgroundTransparency = 0.35, Text = "", PlaceholderText = "",
-                                PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = REG, TextSize = 13, Visible = false,
-                                ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left},
-                        {corner(8), pad(0, 10, 0, 30), frame()})
-local lens = new("Frame", {Parent = hsearch, Size = UDim2.fromOffset(10, 10), Position = UDim2.new(0, -21, 0.5, -6),
-                           BackgroundTransparency = 1}, {corner(99), stroke(C.muted, 1.6)})
-bar(lens, 5, 45, 0, 0, C.muted).Position = UDim2.fromOffset(11, 11)
-local searchConn
-
-draggable(header, win)
-if not SIDE then
-    new("Frame", {Parent = win, Size = UDim2.new(1, -32, 0, 1), Position = UDim2.fromOffset(16, 52), BackgroundColor3 = C.line,
-                  BorderSizePixel = 0})
-end
-
-local LANGNAME = {en = "English", es = "Español", pt = "Português", id = "Bahasa Indonesia", ru = "Русский"}
--- a small menu over the window: items {id, words, small words at the right}, x / y = its corner in the window
-local dropped
-local function dropMenu(items, now, w, place, anchor, pick)
-    if dropped then dropped:Destroy(); dropped = nil return end
-    local closer = new("TextButton", {Parent = win, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
-                                      AutoButtonColor = false, ZIndex = 50})
-    dropped = closer
-    local function close() closer:Destroy(); if dropped == closer then dropped = nil end end
-    closer.MouseButton1Click:Connect(close)
-    local m = new("Frame", {Parent = closer, Size = UDim2.fromOffset(w, #items * 32 + 8), AnchorPoint = Vector2.new(anchor, 0),
-                            Position = place, BackgroundColor3 = C.panel}, {corner(10), stroke(C.line), pad(4)})
-    new("UIListLayout", {Parent = m, SortOrder = Enum.SortOrder.LayoutOrder})
-    for i, x in ipairs(items) do
-        local on = x[1] == now
-        local it = new("TextButton", {Parent = m, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = i, AutoButtonColor = false,
-                                      BackgroundColor3 = C.panel2, BackgroundTransparency = on and 0 or 1, Text = "",},
-                       {corner(7)})
-        label({Parent = it, Text = x[2], Font = on and BOLD or REG, TextSize = 13, TextColor3 = on and C.a2 or C.text,
-               Size = UDim2.new(1, x[3] and -50 or -16, 1, 0), Position = UDim2.fromOffset(10, 0), TextWrapped = false})
-        if x[3] then
-            label({Parent = it, Text = x[3], TextSize = 11, TextColor3 = C.muted, Size = UDim2.new(0, 30, 1, 0),
-                   Position = UDim2.new(1, -38, 0, 0), TextXAlignment = Enum.TextXAlignment.Right, TextWrapped = false})
-        end
-        it.MouseEnter:Connect(function() if not on then it.BackgroundTransparency = 0.5 end end)
-        it.MouseLeave:Connect(function() if not on then it.BackgroundTransparency = 1 end end)
-        it.MouseButton1Click:Connect(function()
-            close()
-            if not on then pick(x[1]) end
-        end)
-    end
-end
-langBtn.MouseButton1Click:Connect(function()
-    local items = {}
-    for _, l in ipairs(LANGS) do table.insert(items, {l, LANGNAME[l], l:upper()}) end
-    dropMenu(items, LANG, 180, UDim2.new(1, -88, 0, 46), 1, function(l)
-        LANG = l
-        langCode.Text = LANG:upper()
-        fwrite("lang.txt", LANG)
-        rerender()
-    end)
-end)
-
-local body = new("Frame", {Parent = win, Size = UDim2.new(1, 0, 1, -53), Position = UDim2.fromOffset(0, 53),
-                           BackgroundTransparency = 1})
-
--- small round button to bring the window back (phones: there is no keyboard)
-local bubble = new("TextButton", {Parent = gui, Size = UDim2.fromOffset(38, 38), Position = UDim2.new(0, 18, 0.5, -19),
-                                  BackgroundColor3 = C.white, Text = "", AutoButtonColor = false, Visible = false},
-                   {corner(19), grad(35), stroke(C.white, 1)})
-logoMarks(bubble, 38)
-draggable(bubble, bubble)
-
--- another accent colour: the parts that stay (logo, round button, message) change here, the rest is drawn again
-local function recolor(name)
-    local old = {a1 = C.a1, a2 = C.a2}
-    setAccent(name)
-    fwrite("accent.txt", ACCENT)
-    for _, o in ipairs(gui:GetDescendants()) do
-        if o:IsA("UIGradient") then
-            if o.Color.Keypoints[1].Value == old.a1 then o.Color = ColorSequence.new(C.a1, FLAT and C.a1 or C.g2) end
-        elseif o:IsA("UIStroke") then
-            if o.Color == old.a2 then o.Color = C.a2 end
-        elseif o:IsA("Frame") and o.BackgroundColor3 == old.a2 then
-            o.BackgroundColor3 = C.a2
-        end
-    end
-    rerender()
-end
-
-local function showWindow(on)
-    win.Visible = on
-    bubble.Visible = not on
-end
+local closeBtn = headBtn("×", -40, rgb(127, 29, 29))
+local minBtn = headBtn("–", -76)
 minBtn.MouseButton1Click:Connect(function() showWindow(false) end)
-bubble.MouseButton1Click:Connect(function() showWindow(true) end)
-closeBtn.MouseButton1Click:Connect(function()
-    fwrite("open.txt", "0")          -- closed by hand: it does not open again after a server switch
-    gui:Destroy()
-end)
-local KEYS = {"Insert", "RightShift", "RightControl", "Home", "End"}
-local KEYNAME = {Insert = "Insert", RightShift = "Right Shift", RightControl = "Right Ctrl", Home = "Home", End = "End"}
+closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+local TOGGLE_KEYS = {"Insert", "RightShift", "RightControl", "Home", "End"}
 local TOGGLE = fread("toggle.txt")
-if type(TOGGLE) ~= "string" or not table.find(KEYS, TOGGLE) then TOGGLE = "Insert" end
-UIS.InputBegan:Connect(function(input, typing)
-    if not typing and input.KeyCode == Enum.KeyCode[TOGGLE] then
-        showWindow(not win.Visible)
-    end
+if not table.find(TOGGLE_KEYS, TOGGLE) then TOGGLE = "Insert" end
+bind(UIS.InputBegan, function(input, typing)
+    if not typing and input.KeyCode == Enum.KeyCode[TOGGLE] then showWindow(not win.Visible) end
 end)
 
--- open again after a server switch (owner, 2026-12-22): Roblox starts from zero on every server, also from a lobby into
--- the match. Executors that can, run one line of code on the next server. That line first looks at open.txt, so the hub
--- only comes back when it was open and the player did not turn this off. It comes back as the small round button.
-local QUEUE = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
-local CAN_REOPEN = FS and type(QUEUE) == "function"
-local REOPEN = fread("reopen.txt") ~= "0"
-local CAME_BACK = G.AllHackReopen == true
-G.AllHackReopen = nil
-local function armReopen()
-    fwrite("open.txt", REOPEN and "1" or "0")
-    if not CAN_REOPEN or not REOPEN or G.AllHackQueued then return end
-    G.AllHackQueued = true           -- once per server, however often the hub is started there
-    pcall(QUEUE, [[
-pcall(function()
-    local f = "AllHackHub/open.txt"
-    if not (isfile(f) and readfile(f) == "1") then return end
-    if not game:IsLoaded() then game.Loaded:Wait() end
-    task.wait(2)
-    local g = (getgenv and getgenv()) or _G
-    g.AllHackReopen = true
-    loadstring(game:HttpGet("]] .. SITE .. [[/hub.lua"))()
-end)]])
-end
-armReopen()
-
--- toast at the bottom
-local toast = new("TextLabel", {Parent = win, Text = "", TextSize = 13, Font = BOLD, Size = UDim2.new(1, -40, 0, 34),
-                                 Position = UDim2.new(0, 20, 1, 40), TextColor3 = C.text, TextWrapped = true,
-                                 BackgroundColor3 = C.panel, ZIndex = 20}, {corner(10), stroke(C.a2)})
+local toast = new("TextLabel", {Parent = win, Text = "", TextSize = 13, Font = BOLD, Size = UDim2.new(1, -40, 0, 32),
+                                Position = UDim2.new(0, 20, 1, 40), TextColor3 = C.text, TextWrapped = true,
+                                BackgroundColor3 = C.panel, ZIndex = 20}, {corner(10), stroke(C.line)})
 local toastN = 0
 local function notify(text, col, secs)
     if not gui.Parent then return end
     toastN += 1
     local me = toastN
-    toast.Text = text
-    toast.TextColor3 = col or C.text
-    TweenService:Create(toast, TweenInfo.new(0.2), {Position = UDim2.new(0, 20, 1, -46)}):Play()
-    task.delay(secs or 3.2, function()
-        if me == toastN then TweenService:Create(toast, TweenInfo.new(0.25), {Position = UDim2.new(0, 20, 1, 40)}):Play() end
+    toast.Text, toast.TextColor3 = text, col or C.text
+    TweenService:Create(toast, TweenInfo.new(0.2), {Position = UDim2.new(0, 20, 1, -42)}):Play()
+    task.delay(secs or 3, function()
+        if me == toastN and gui.Parent then TweenService:Create(toast, TweenInfo.new(0.25), {Position = UDim2.new(0, 20, 1, 40)}):Play() end
     end)
 end
 
-local function clear()
-    for _, c in ipairs(body:GetChildren()) do c:Destroy() end
-    if searchConn then searchConn:Disconnect(); searchConn = nil end
-    hsearch.Visible = false
-    gearBtn.Visible = false
-end
-
-local function loading(text)
-    clear()
-    label({Parent = body, Text = text, TextSize = 15, TextColor3 = C.muted, Size = UDim2.new(1, 0, 1, 0),
-           TextXAlignment = Enum.TextXAlignment.Center})
-end
-
--- a label whose text shrinks to fit its box (long translations), never bigger than max
-local function fit(props, max)
-    props.TextScaled = true
-    local l = label(props)
-    new("UITextSizeConstraint", {Parent = l, MaxTextSize = max, MinTextSize = 9})
-    return l
-end
-
----------------------------------------------------------------- data
-loading("Loading AllHack Hub...")
-local INDEX = getJSON(SITE .. "/hubdata/games.json?v=" .. tostring(os.time() // 600) .. "&h=" .. VERSION)
-if not INDEX or type(INDEX.games) ~= "table" then
-    loading("Could not reach allhack.net. Check your connection and run the hub again.")
-    return
-end
-TX = type(INDEX.tx) == "table" and INDEX.tx or {}
-
--- which game is this? 1. Roblox's number of the whole game (game.GameId, the same in its lobby and every other place),
--- 2. the place, 3. what the player picked here before, 4. the name
+---------------------------------------------------------------- daftar game + deteksi
+local function norm(s) return (tostring(s or ""):lower():gsub("[^%w]", "")) end
 local GAMEID = tostring(game.GameId)
 local PICKS = jread("places.json")
-local placeName = ""
+local HERE, UNIVERSAL
 local function detect()
-    for _, g in ipairs(INDEX.games) do
-        if g.u and tonumber(g.u) == game.GameId then return g, "id" end
-    end
+    for _, g in ipairs(INDEX.games) do if g.u and tonumber(g.u) == game.GameId then return g end end
     for _, g in ipairs(INDEX.games) do
         for _, p in ipairs(g.p or {}) do
-            if tonumber(p) == game.PlaceId or tonumber(p) == game.GameId then return g, "id" end
+            if tonumber(p) == game.PlaceId or tonumber(p) == game.GameId then return g end
         end
     end
-    for _, g in ipairs(INDEX.games) do
-        if PICKS[GAMEID] == g.s then return g, "pick" end
-    end
+    for _, g in ipairs(INDEX.games) do if PICKS[GAMEID] == g.s then return g end end
+    local placeName = ""
     pcall(function() placeName = MarketplaceService:GetProductInfo(game.PlaceId).Name end)
     local pn, best, bestLen = norm(placeName), nil, 0
     if pn == "" then return nil end
@@ -617,28 +306,28 @@ local function detect()
         local gn = norm(g.n)
         if #gn >= 4 and #gn > bestLen and pn:find(gn, 1, true) then best, bestLen = g, #gn end
     end
-    return best, "name"
+    return best
 end
-local HERE, FOUND = detect()
-local UNIVERSAL
+HERE = detect()
+if DEMO and not HERE then HERE = INDEX.games[1] end
 for _, g in ipairs(INDEX.games) do if g.s == INDEX.universal then UNIVERSAL = g end end
 
 local cache = {}
 local function scriptsOf(g)
+    if DEMO then return DEMO_SCRIPTS[g.s] or {} end
     if not cache[g.s] then
-        local d = getJSON(SITE .. "/hubdata/g/" .. g.s .. ".json?v=" .. tostring(INDEX.v or ""))
-        if not (d and type(d.s) == "table") then                    -- offline for a moment: once more, then next time
+        local url = SITE .. "/hubdata/g/" .. g.s .. ".json?v=" .. tostring(INDEX.v or "")
+        local d = getJSON(url)
+        if not (d and type(d.s) == "table") then
             task.wait(1.5)
-            d = getJSON(SITE .. "/hubdata/g/" .. g.s .. ".json?v=" .. tostring(INDEX.v or ""))
-            if not (d and type(d.s) == "table") then return {} end
+            d = getJSON(url)
+            if not (d and type(d.s) == "table") then return {} end   -- tidak di-cache: dicoba lagi lain kali
         end
         cache[g.s] = d.s
     end
     return cache[g.s]
 end
 
--- a script is remembered by its code (titles repeat, "Auto Farm" twice in one game) and, when its code was updated, by
--- its title
 local function codeId(s)
     if not s.id then
         local c, h = tostring(s.c or ""), 5381
@@ -647,99 +336,8 @@ local function codeId(s)
     end
     return s.id
 end
-local function sameIn(list, s)          -- index of script s in a remembered list, or nil
-    for i, r in ipairs(list or {}) do if r.h == codeId(s) then return i end end
-    return nil
-end
-local function findIn(all, r)           -- the script a remembered entry means today, or nil
-    for _, s in ipairs(all) do if codeId(s) == r.h then return s end end
-    for _, s in ipairs(all) do
-        if tostring(s.t) == r.t then r.h = codeId(s) return s end      -- its code was updated: it is still that one
-    end
-    return nil
-end
-
--- favourites and used scripts: {"<game>": [{t, h, at}]}, newest first
-local function jlists(name)              -- a damaged file never breaks the menu: only proper entries count
-    local out = {}
-    for slug, list in pairs(jread(name)) do
-        local good = {}
-        for _, r in ipairs(type(list) == "table" and list or {}) do
-            if type(r) == "table" and type(r.t) == "string" and type(r.h) == "string" then table.insert(good, r) end
-        end
-        if good[1] then out[slug] = good end
-    end
-    return out
-end
-local FAV, RECENT = jlists("fav.json"), jlists("recent.json")
-local function remember(store, file, slug, s, max)
-    local list = type(store[slug]) == "table" and store[slug] or {}
-    local i = sameIn(list, s)
-    if i then table.remove(list, i) end
-    table.insert(list, 1, {t = tostring(s.t), h = codeId(s), at = os.time()})
-    while #list > max do table.remove(list) end
-    store[slug] = list
-    jwrite(file, store)
-end
-local function forget(store, file, slug, s)
-    local i = sameIn(store[slug], s)
-    if not i then return end
-    table.remove(store[slug], i)
-    if #store[slug] == 0 then store[slug] = nil end
-    jwrite(file, store)
-end
-
--- "new since your last visit": seen.json {"<game>": {at, base, now}}. base = the scripts there were when the player was
--- last here, now = the newest list. base moves up only 12 hours later, so a script stays "new" for the whole evening.
--- The first visit to a game shows nothing as new.
-local SEEN = jread("seen.json")
-local newIn = {}
-local function markNew(slug, all)
-    if newIn[slug] then return newIn[slug] end
-    local ids, out = {}, {}
-    for _, s in ipairs(all) do table.insert(ids, codeId(s)) end
-    newIn[slug] = out
-    if #ids == 0 then return out end                 -- the list did not load: nothing to compare
-    local rec = SEEN[slug]
-    if type(rec) ~= "table" or type(rec.now) ~= "table" or type(rec.base) ~= "table" then
-        rec = {at = os.time(), base = ids, now = ids}
-    else
-        if os.time() - (tonumber(rec.at) or 0) > 43200 then rec.base = rec.now; rec.at = os.time() end
-        rec.now = ids
-    end
-    SEEN[slug] = rec
-    local old = {}
-    for _, id in ipairs(rec.base) do old[id] = true end
-    for _, s in ipairs(all) do if not old[codeId(s)] and not s.old and type(s.f) ~= "table" then out[codeId(s)] = true end end
-    local slugs = {}
-    for k in pairs(SEEN) do table.insert(slugs, k) end
-    if #slugs > 25 then                              -- keep the file small: the 25 games opened last
-        table.sort(slugs, function(a, b) return (tonumber(SEEN[a].at) or 0) > (tonumber(SEEN[b].at) or 0) end)
-        for i = 26, #slugs do SEEN[slugs[i]] = nil end
-    end
-    jwrite("seen.json", SEEN)
-    return out
-end
-
--- what players said about each script: {"<title>": {up, down}} (functions/api/hub.js e=scores, cached 2 minutes)
-local scores, myVote, ran = {}, KEEP and KEEP.myVote or {}, KEEP and KEEP.ran or {}
-local SCORES0
-local function scoresOf(g)
-    if not scores[g.s] then
-        local d = getJSON(KEYSITE .. "/api/hub?e=scores&h=" .. DEVICE .. "&g=" .. g.s)
-        if not (d and type(d.s) == "table") then      -- no answer: the ratings of the last site update, a plain file
-            if not SCORES0 then SCORES0 = getJSON(SITE .. "/hubdata/scores.json") or {} end
-            d = {s = type(SCORES0.s) == "table" and SCORES0.s[g.s] or nil}
-        end
-        scores[g.s] = (d and type(d.s) == "table") and d.s or {}
-    end
-    return scores[g.s]
-end
--- the order inside a game (2026-12-14): the server's order, which already ranks by what players report (runs that
--- worked, thumbs; roblox_hub.script_order): top picks, scripts that ran for most players, ... "might not work" last.
--- The scores are still loaded here for the ratings shown on each row.
-local function ordered(g, all)
-    scoresOf(g)
+local function proven(s) return type(s.w) == "table" and not s.old and (tonumber(s.w[2]) or 0) > 0 end
+local function ordered(all)
     local pos, out = {}, {}
     for i, s in ipairs(all) do pos[s] = i; out[i] = s end
     table.sort(out, function(a, b)
@@ -752,1244 +350,343 @@ local function ordered(g, all)
     return out
 end
 
----------------------------------------------------------------- filters, sorting, search
--- what a script can do, read from its title (all we know about it): "auto x" by the word after auto, the rest by words
-local AUTO = {parry = "parry", block = "parry", steal = "steal", kill = "aura", shoot = "aim", aim = "aim", attack = "aura", punch = "aura"}
-for w in ("farm collect grind win level play sell buy quest raid harvest plant mine fish click hatch rebirth roll craft train upgrade throw everything drive loot chest boss dungeon build race score catch complete finish claim open dig chop cook summon spin"):gmatch("%a+") do
-    AUTO[w] = "farm"
-end
-local WORDS = {farm = {"farm"}, esp = {" esp ", "wallhack", "wall hack", " chams", " xray", " x ray"},
-               aim = {"aimbot", "aim bot", "aimlock", "aim lock", "aim assist", "silent aim", "silentaim", "triggerbot", "trigger bot", "hitbox"},
-               aura = {"kill aura", "killaura", "kill all", "killall", "one hit", "insta kill", "instant kill", "instakill"}, parry = {"parry"},
-               steal = {"insta steal", "instant steal", "instasteal"}, tp = {"teleport", " tp "},
-               move = {" fly ", " flying ", " flight ", " speed ", "speedhack", "walkspeed", "noclip", "no clip", "infinite jump", "inf jump"},
-               god = {"god mode", "godmode", " invisib", "anti hit", "anti ragdoll"}, dupe = {" dupe", " duplicat"},
-               money = {"inf money", "infinite money", "inf cash", "infinite cash", "inf coins", "infinite coins", "inf gems", "infinite gems", "free robux", "free money"}}
-local FEATS = {"farm", "esp", "aim", "aura", "parry", "steal", "tp", "move", "god", "dupe", "money"}
-local function proven(s) return type(s.w) == "table" and not s.old and (tonumber(s.w[2]) or 0) > 0 end
-local function tagsOf(s)
-    if not s.tags then
-        local x, w = {nokey = s.k == true or nil, fine = proven(s) or nil}, " " .. tostring(s.t):lower():gsub("[^%w]+", " ") .. " "
-        for a in w:gmatch(" auto ?(%a+)") do if AUTO[a] then x[AUTO[a]] = true end end
-        for f, list in pairs(WORDS) do for _, k in ipairs(list) do if w:find(k, 1, true) then x[f] = true break end end end
-        s.tags = x
-    end
-    return s.tags
-end
-
--- one letter wrong, missing, too many or two swapped
-local function near(a, b)
-    if a == b then return true end
-    local i, n, m = 1, #a, #b
-    if math.abs(n - m) > 1 then return false end
-    while i <= n and a:byte(i) == b:byte(i) do i += 1 end
-    if n == m then return a:sub(i + 1) == b:sub(i + 1) or a:sub(i, i + 1) == b:sub(i, i + 1):reverse() and a:sub(i + 2) == b:sub(i + 2) end
-    if n < m then return a:sub(i) == b:sub(i + 1) end
-    return a:sub(i + 1) == b:sub(i)
-end
--- how well a text fits what was typed: 2 = every word is in it, in any order, 1 = with typing mistakes, 0 = not at all
-local function fits(text, q)
-    local all, whole = norm(text), norm(q)
-    if whole == "" then return tostring(text):lower():find(q:lower(), 1, true) and 2 or 0 end      -- typed in other letters than a to z
-    if all:find(whole, 1, true) then return 2 end
-    local words, best = {all}, 2
-    for w in tostring(text):lower():gmatch("%w+") do table.insert(words, w) end
-    local function close(p)
-        for _, w in ipairs(words) do
-            if w:byte(1) == p:byte(1) and (near(p, w) or near(p, w:sub(1, #p)) or near(p, w:sub(1, #p + 1))) then return true end
+-- favorit & terakhir dipakai: {"<game>": [{t, h, at}]}
+local function jlists(name)
+    local out = {}
+    for slug, list in pairs(jread(name)) do
+        local good = {}
+        for _, r in ipairs(type(list) == "table" and list or {}) do
+            if type(r) == "table" and type(r.t) == "string" and type(r.h) == "string" then table.insert(good, r) end
         end
-        return false
+        if good[1] then out[slug] = good end
     end
-    for p in q:lower():gmatch("%w+") do
-        if not all:find(p, 1, true) then
-            if #p < 4 or not close(p) then best = 0 break end
-            best = 1
-        end
-    end
-    return best > 0 and best or #whole >= 5 and close(whole) and 1 or 0
-end
--- the entries that fit; the ones with typing mistakes only when nothing else fits
-local function search(all, q, textOf)
-    if not q:find("%S") then return all, true end
-    local good, maybe = {}, {}
-    for _, x in ipairs(all) do
-        local f = fits(textOf(x), q)
-        if f == 2 then table.insert(good, x) elseif f == 1 then table.insert(maybe, x) end
-    end
-    return good[1] and good or maybe, good[1] ~= nil
-end
--- "best" = the order it already has; ties keep that order too
-local function sorted(all, how, game)
-    if how == "best" then return all end
-    local pos, val, out = {}, {}, table.clone(all)
-    for i, s in ipairs(all) do
-        pos[s] = i
-        if how == "az" then val[s] = norm(s.t or s.n)
-        elseif how == "used" then val[s] = type(s.w) == "table" and tonumber(s.w[2]) or type(s.f) == "table" and tonumber(s.f[2]) or 0
-        else
-            local sc = scores[game and game(s) or ""]
-            local v = sc and sc[s.t]
-            local up, dn = type(v) == "table" and tonumber(v[1]) or 0, type(v) == "table" and tonumber(v[2]) or 0
-            val[s] = up + dn > 0 and 1 + (up + 1) / (up + dn + 2) or 0
-        end
-    end
-    table.sort(out, function(a, b)
-        if val[a] ~= val[b] then
-            if how == "az" then return val[a] < val[b] end
-            return val[a] > val[b]
-        end
-        return pos[a] < pos[b]
-    end)
     return out
 end
-
----------------------------------------------------------------- key
--- the key server; if it gives no answer, the second one on allhack.net (another Cloudflare account, 2026-12-22)
-local function askKey(q)
-    local d = getJSON(KEYSITE .. "/api/key?h=" .. DEVICE .. q)
-    if type(d) == "table" and not d.error then return d end
-    local b = getJSON(SITE .. "/api/key?h=" .. DEVICE .. q)
-    return type(b) == "table" and not b.error and b or type(d) == "table" and d or nil
+local FAV, RECENT = jlists("fav.json"), jlists("recent.json")
+local function indexIn(list, s)
+    for i, r in ipairs(list or {}) do if r.h == codeId(s) then return i end end
 end
-local LIFE = false       -- true = a Lifetime key is open
-local function checkKey(k)      -- true, seconds left / false, why ("device", "stopped" or nothing)
-    -- 2026-12-14: keys are 4 digits; spaces, dashes and the old AH-XXXX-XXXX-XXXX keys (until they run out) all work
-    k = (tostring(k or ""):upper():gsub("[^%w]", ""))
-    if k:match("^AH" .. ("%w"):rep(12) .. "$") then
-        k = "AH-" .. k:sub(3, 6) .. "-" .. k:sub(7, 10) .. "-" .. k:sub(11, 14)
-    elseif not k:match("^%d%d%d%d$") then
-        return false
-    end
-    local d = askKey("&k=" .. k)
-    if (not d or d.error) and #k > 4 then      -- no answer: once more
-        task.wait(1.5)
-        d = askKey("&k=" .. k)
-    end
-    if d and d.ok then
-        fwrite("key.txt", k)
-        LIFE = d.life == true
-        fwrite("life.txt", LIFE and k or "")
-        return true, tonumber(d.left) or 0
-    end
-    -- the key server is down: a Lifetime key that already worked here stays open, nobody who paid is locked out
-    if (not d or d.error) and #k > 4 and fread("life.txt") == k then
-        LIFE = true
-        return true, 0
-    end
-    return false, d and (d.why or (d.none and "none"))
+local function findIn(all, r)
+    for _, s in ipairs(all) do if codeId(s) == r.h then return s end end
+    for _, s in ipairs(all) do if tostring(s.t) == r.t then r.h = codeId(s) return s end end
 end
--- did the page give this device a key already? Then nobody has to type anything
-local function readyKey()
-    local d = askKey("&w=1")
-    if d and d.ok and d.k then
-        LIFE = false
-        fwrite("key.txt", tostring(d.k))
-        fwrite("life.txt", "")
-        return true, tonumber(d.left) or 0
-    end
-    return false
+local function remember(store, file, slug, s, max)
+    local list = type(store[slug]) == "table" and store[slug] or {}
+    local i = indexIn(list, s)
+    if i then table.remove(list, i) end
+    table.insert(list, 1, {t = tostring(s.t), h = codeId(s), at = os.time()})
+    while #list > max do table.remove(list) end
+    store[slug] = list
+    jwrite(file, store)
 end
-local function keyProblem(why)
-    return why == "device" and t("life_device") or why == "stopped" and t("life_stopped") or why == "none" and t("no_key_yet")
-           or t("bad_key")
+local function forget(store, file, slug, s)
+    local i = indexIn(store[slug], s)
+    if not i then return end
+    table.remove(store[slug], i)
+    if #store[slug] == 0 then store[slug] = nil end
+    jwrite(file, store)
 end
 
-local keyLeft = 0
-local showMain, settings   -- defined below
-
-local opened = false            -- the menu is open
-local waitN = 0                 -- the running wait for a key (a new one ends the old one)
-local waiting = false
-local keyUI = nil               -- the key screen's changing parts, while it is shown
-
-local function openHub(left, how)
-    if opened or not gui.Parent then return end
-    opened = true
-    waitN += 1
-    waiting = false
-    keyLeft = left
-    track("key_ok", HERE and HERE.s or "", how)
-    if not win.Visible then showWindow(true) end
-    showMain()
-    notify(t("unlocked"), C.ok)
-end
-
-local function waitText()
-    if not keyUI or not keyUI.status.Parent then return end
-    -- waiting = false / true / "long"
-    keyUI.status.Text = not waiting and t("promise")
-        or '<font color="#22C55E">●</font>  ' .. t(waiting == "long" and "waiting_long" or "waiting")
-end
-
--- after Get key: ask the key site whether the page gave this device its key. Often at first, then less; it stops after 15
--- minutes. Coming back into Roblox asks at once (WindowFocused). Phones pause Roblox while the browser is open: the
--- loop simply goes on when the player is back.
-local lastAsk = 0
-local function askNow()
-    if opened or os.clock() - lastAsk < 1.5 then return false end
-    lastAsk = os.clock()
-    local ok, left = readyKey()
-    if ok then openHub(left, 1) end
-    return ok
-end
-local function startWaiting()
-    waitN += 1
-    local me = waitN
-    waiting = true
-    waitText()
-    task.spawn(function()
-        local t0 = os.clock()
-        task.wait(5)
-        while me == waitN and gui.Parent and not opened do
-            if askNow() then return end
-            local gone = os.clock() - t0
-            if gone > 900 then break end
-            if gone > 50 and waiting == true and me == waitN then waiting = "long"; waitText() end
-            task.wait(gone < 60 and 4 or gone < 300 and 8 or 15)
-        end
-        if me == waitN and not opened then waiting = false; waitText() end
-    end)
-end
-pcall(function()
-    UIS.WindowFocused:Connect(function()
-        if waiting and not opened and gui.Parent then task.spawn(askNow) end
-    end)
-end)
-
-local function keyScreen()
-    clear()
-    tallWindow(false)
-    gearBtn.Visible = true
-    rerender = keyScreen
-    local box = new("Frame", {Parent = body, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1}, {pad(12, 22, 10, 22)})
-    local MID, RIGHT, TOP = Enum.TextXAlignment.Center, Enum.TextXAlignment.Right, Enum.TextYAlignment.Top
-    local nScripts, nGames = INDEX.claim_scripts or commas(INDEX.total or 0), INDEX.claim_games or commas(#INDEX.games)
-    local head, sub = HERE and t("detected", HERE.n) or t("welcome"), nil
-    if HERE then
-        sub = (HERE.k or 0) > 0 and t("ready_nokey", commas(HERE.c), commas(HERE.k)) or t("ready", commas(HERE.c))
-    else
-        sub = (SIDE or PORT) and t("all_in_one") or t("total", nScripts, nGames)        -- "side" has the numbers on two cards
-    end
-    local function step(card, i, size, x, y)                                  -- the number of a step in a circle
-        local n = new("Frame", {Parent = card, Size = UDim2.fromOffset(size, size), Position = UDim2.fromOffset(x, y), BackgroundColor3 = C.sel,
-                                BorderSizePixel = 0}, {corner(size / 2)})
-        label({Parent = n, Text = tostring(i), Font = BOLD, TextSize = 12, Size = UDim2.fromScale(1, 1), TextColor3 = C.white,
-               TextXAlignment = MID, TextWrapped = false})
-    end
-    local function numbers(x, w, y, h)                                        -- how many scripts and games, on two cards
-        for i, c in ipairs({{nScripts, "c_scripts"}, {nGames, "c_games"}}) do
-            local card = new("Frame", {Parent = box, Size = UDim2.new(w, -4, 0, h), Position = UDim2.new(x + (i - 1) * w, (i - 1) * 4, 0, y),
-                                       BackgroundColor3 = SIDE and C.side or C.panel, BorderSizePixel = 0}, {corner(12)})
-            fit({Parent = card, Text = tostring(c[1]), Font = BOLD, TextXAlignment = MID, Size = UDim2.new(1, -12, 0, math.floor(h / 2)),
-                 Position = UDim2.fromOffset(6, math.floor(h / 10))}, PHONE and not PORT and 19 or PORT and 22 or 26)
-            fit({Parent = card, Text = t(c[2]), TextColor3 = C.muted, TextXAlignment = MID, Size = UDim2.new(1, -12, 0, 16),
-                 Position = UDim2.fromOffset(6, math.floor(h * 0.6))}, PHONE and not PORT and 11 or 13)
-        end
-    end
-    -- each style: its own top part, then where the big button (btnSize, btnPos) and the line below it (lineY) go
-    local btnSize, btnPos, lineY, lineW = nil, nil, 0, 1
-    if PORT then
-        fit({Parent = box, Text = head, Font = BOLD, Size = UDim2.new(1, 0, 0, 26)}, 21)
-        fit({Parent = box, Text = sub, TextColor3 = C.a2, Size = UDim2.new(1, 0, 0, 18), Position = UDim2.fromOffset(0, 28)}, 13)
-        numbers(0, 0.5, 58, 58)
-        fit({Parent = box, Text = t("easy"), Font = BOLD, TextXAlignment = MID, Size = UDim2.new(1, 0, 0, 34), Position = UDim2.fromOffset(0, 134)}, 26)
-        fit({Parent = box, Text = (t("easy2"):gsub("(Work%.ink%.) ", "%1\n")), TextColor3 = C.muted, TextXAlignment = MID, Size = UDim2.new(1, 0, 0, 36),
-             Position = UDim2.fromOffset(0, 170)}, 14)
-        btnSize, btnPos, lineY = UDim2.new(1, 0, 0, 56), UDim2.fromOffset(0, 216), 279
-        for i = 1, 3 do
-            local y = 312 + (i - 1) * 38
-            step(box, i, 24, 2, y + 4)
-            fit({Parent = box, Text = t("s" .. i .. "t"), Font = BOLD, Size = UDim2.new(1, -38, 0, 17), Position = UDim2.fromOffset(38, y)}, 14)
-            fit({Parent = box, Text = t("s" .. i), TextColor3 = C.muted, Size = UDim2.new(1, -38, 0, 16), Position = UDim2.fromOffset(38, y + 17)}, 12)
-        end
-    elseif SIDE then
-        local L = 0.52                                                        -- left: the offer. Right: two numbers, three steps
-        fit({Parent = box, Text = head, Font = BOLD, Size = UDim2.new(L, 0, 0, PHONE and 24 or 28), Position = UDim2.fromOffset(0, PHONE and 0 or 4)}, PHONE and 18 or 22)
-        fit({Parent = box, Text = sub, TextColor3 = C.a2, Size = UDim2.new(L, 0, 0, PHONE and 16 or 18), Position = UDim2.fromOffset(0, PHONE and 25 or 35)}, PHONE and 12 or 13)
-        fit({Parent = box, Text = (t("easy"):gsub(" (%S+ 3 )", "\n%1")), Font = BOLD, Size = UDim2.new(L, 0, 0, PHONE and 48 or 76), Position = UDim2.fromOffset(0, PHONE and 47 or 80),
-             TextYAlignment = TOP}, PHONE and 21 or 32)
-        fit({Parent = box, Text = (t("easy2"):gsub("(Work%.ink%.) ", "%1\n")), TextColor3 = C.muted, Size = UDim2.new(L, 0, 0, PHONE and 28 or 40), Position = UDim2.fromOffset(0, PHONE and 97 or 164),
-             TextYAlignment = TOP}, PHONE and 12 or 14)
-        btnSize, btnPos = UDim2.new(L, 0, 0, PHONE and 46 or 58), UDim2.fromOffset(0, PHONE and 130 or 214)
-        lineY, lineW = PHONE and 182 or 284, L
-        numbers(0.56, 0.22, PHONE and 0 or 4, PHONE and 46 or 66)
-        local steps = new("Frame", {Parent = box, Size = UDim2.new(0.44, 0, 0, PHONE and 146 or 224), Position = UDim2.new(0.56, 0, 0, PHONE and 54 or 80),
-                                    BackgroundColor3 = C.side, BorderSizePixel = 0}, {corner(12)})
-        local hS = PHONE and 45 or 70
-        for i = 1, 3 do
-            local y = (PHONE and 6 or 9) + (i - 1) * hS
-            step(steps, i, 24, 12, y + 8)
-            fit({Parent = steps, Text = t("s" .. i .. "t"), Font = BOLD, Size = UDim2.new(1, -56, 0, PHONE and 18 or 20), Position = UDim2.fromOffset(46, y + 2)}, 14)
-            fit({Parent = steps, Text = t("s" .. i), TextColor3 = C.muted, Size = UDim2.new(1, -56, 0, PHONE and 16 or 32), Position = UDim2.fromOffset(46, y + (PHONE and 20 or 24)),
-                 TextYAlignment = TOP}, PHONE and 11 or 13)
-        end
-    elseif CALM then
-        fit({Parent = box, Text = head .. "  ·  " .. sub, TextColor3 = C.muted, TextXAlignment = MID,
-             Size = UDim2.new(1, 0, 0, 18), Position = UDim2.fromOffset(0, PHONE and 0 or 18)}, 13)
-        fit({Parent = box, Text = t("easy"), Font = BOLD, TextXAlignment = MID, Size = UDim2.new(1, 0, 0, PHONE and 28 or 40),
-             Position = UDim2.fromOffset(0, PHONE and 21 or 46)}, PHONE and 22 or 30)
-        fit({Parent = box, Text = t("easy2"), TextColor3 = C.muted, TextXAlignment = MID, Size = UDim2.new(1, 0, 0, 18),
-             Position = UDim2.fromOffset(0, PHONE and 51 or 92)}, 14)
-        btnSize, btnPos, lineY = UDim2.new(PHONE and 0.7 or 0.6, 0, 0, PHONE and 44 or 54), UDim2.new(PHONE and 0.15 or 0.2, 0, 0, PHONE and 78 or 134), PHONE and 128 or 200
-        for i = 1, 3 do                                                       -- the steps: no boxes, only words
-            local col = new("Frame", {Parent = box, Size = UDim2.new(1 / 3, -10, 0, 60), Position = UDim2.new((i - 1) / 3, 5, 0, PHONE and 158 or 256),
-                                      BackgroundTransparency = 1})
-            step(col, i, 20, 0, 0)
-            fit({Parent = col, Text = t("s" .. i .. "t"), Font = BOLD, Size = UDim2.new(1, -28, 0, 20), Position = UDim2.fromOffset(28, 0)}, 13)
-            if not PHONE then
-                fit({Parent = col, Text = t("s" .. i), TextColor3 = C.muted, Size = UDim2.new(1, -28, 0, 32), Position = UDim2.fromOffset(28, 23),
-                     TextYAlignment = TOP}, 12)
-            end
-        end
-    else
-        fit({Parent = box, Text = head, Font = BOLD, Size = UDim2.new(PHONE and 0.56 or 1, 0, 0, 28)}, 23)
-        -- phones have little height: there it stands next to the title
-        fit({Parent = box, Text = sub, TextColor3 = C.a2, Font = BOLD, Size = UDim2.new(PHONE and 0.42 or 1, 0, 0, PHONE and 28 or 18),
-             Position = PHONE and UDim2.fromScale(0.58, 0) or UDim2.fromOffset(0, 29), TextXAlignment = PHONE and RIGHT or nil}, 14)
-        local P = PHONE and 0 or 1                                            -- more air on computers, whose window is taller
-        local y = 35 + 26 * P
-        fit({Parent = box, Text = t("easy"), Font = BOLD, Size = UDim2.new(1, 0, 0, 18 + 9 * P), Position = UDim2.fromOffset(0, y)}, 15 + 7 * P)
-        if not PHONE then
-            fit({Parent = box, Text = t("easy2"), TextColor3 = C.muted, Size = UDim2.new(1, 0, 0, 18), Position = UDim2.fromOffset(0, y + 28)}, 14)
-        end
-        y += 23 + 34 * P
-        local hS = 62 + 18 * P
-        for i = 1, 3 do
-            local card = new("Frame", {Parent = box, Size = UDim2.new(1 / 3, -7, 0, hS), BackgroundColor3 = C.panel, BorderSizePixel = 0,
-                                       Position = UDim2.new((i - 1) / 3, (i - 1) * 3.5, 0, y)}, {corner(12)})
-            step(card, i, 20, 10, 8)
-            fit({Parent = card, Text = t("s" .. i .. "t"), Font = BOLD, Size = UDim2.new(1, -44, 0, 20), Position = UDim2.fromOffset(36, 8)}, 13)
-            fit({Parent = card, Text = t("s" .. i), TextColor3 = C.muted, Size = UDim2.new(1, -20, 0, hS - 36),
-                 Position = UDim2.fromOffset(10, 31), TextYAlignment = TOP}, 12)
-        end
-        y += hS + 9 + 5 * P
-        btnSize, btnPos, lineY = UDim2.new(1, 0, 0, 42 + 14 * P), UDim2.fromOffset(0, y), y + 47 + 18 * P
-    end
-
-    local getBtn = button(t(waiting and "copy_again" or "get_key"), {Size = btnSize, Position = btnPos, TextSize = PHONE and 17 or 20}, true)
-    getBtn.Parent = box
-    getBtn.Txt.Size, getBtn.Txt.Position, getBtn.Txt.TextScaled = UDim2.new(1, -20, 1, -8), UDim2.fromOffset(10, 4), true     -- long translations
-    new("UITextSizeConstraint", {Parent = getBtn.Txt, MaxTextSize = PHONE and 17 or 20, MinTextSize = 9})
-    -- one line under the button: the promise, then "waiting for your key"
-    local status = fit({Parent = box, Text = "", RichText = true, TextXAlignment = MID, Size = UDim2.new(lineW, 0, 0, 18),
-                        Position = UDim2.fromOffset(0, lineY)}, 13)
-    keyUI = {status = status}
-    waitText()
-
-    -- the backup, small and at the bottom: type the 4 digits (or a Lifetime / shared key), and the Lifetime button
-    local low = new("Frame", {Parent = box, Size = UDim2.new(1, 0, 0, 34), Position = UDim2.new(0, 0, 1, PORT and -94 or -54), BackgroundTransparency = 1})
-    local input = new("TextBox", {Parent = low, Size = UDim2.new(0.44, -6, 1, 0), BackgroundColor3 = C.panel2, Text = "",
-                                  PlaceholderText = t("have_key"), PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = BOLD,
-                                  TextSize = 13, ClearTextOnFocus = false}, {corner(FLAT and 8 or 9), frame()})
-    local unlock = button(t("unlock"), {Size = UDim2.new(0.24, -6, 1, 0), Position = UDim2.new(0.44, 0, 0, 0), TextSize = 14})
-    unlock.Parent = low
-    local life = button(t("life_btn"), {Size = UDim2.new(0.32, 0, 1, 0), Position = UDim2.new(0.68, 0, 0, 0), TextSize = 13})
-    life.Parent = low
-    if PORT then                                       -- too narrow for three beside each other
-        input.Size = UDim2.new(0.64, -6, 1, 0)
-        unlock.Size, unlock.Position = UDim2.new(0.36, 0, 1, 0), UDim2.fromScale(0.64, 0)
-        life.Size, life.Position = UDim2.new(1, 0, 1, 0), UDim2.fromOffset(0, 40)
-    end
-    life.MouseButton1Click:Connect(function()
-        track("life", HERE and HERE.s or "")
-        if copy(SITE .. "/hub/lifetime/?src=ingame") then notify(t("life_copied"), C.ok) else notify("allhack.net/hub/lifetime", C.warn) end
-    end)
-    local linkBox = new("TextBox", {Parent = box, Size = UDim2.new(1, 0, 0, 16), Position = UDim2.new(0, 0, 1, -16),
-                                    BackgroundTransparency = 1, Text = KEY_LINK, TextColor3 = C.muted, Font = REG, TextSize = 11,
-                                    ClearTextOnFocus = false, TextEditable = false, TextXAlignment = Enum.TextXAlignment.Left,
-                                    TextTruncate = Enum.TextTruncate.AtEnd})
-
-    getBtn.MouseButton1Click:Connect(function()
-        local copied = copy(KEY_LINK)
-        track("getkey", HERE and HERE.s or "", copied and 1 or 0)
-        startWaiting()
-        if copied then
-            setText(getBtn, t("copied"))
-            notify(t("after_copy"), C.ok, 6)
-        else
-            notify(t("copy_fail"), C.warn, 6)
-            linkBox.TextColor3 = C.text
-            linkBox.TextSize = 13
-            pcall(function() linkBox:CaptureFocus() end)
-        end
-        task.delay(2.5, function() if getBtn.Parent then setText(getBtn, t(copied and "copy_again" or "get_key")) end end)
-    end)
-    local busy = false
-    local function try()
-        if busy or opened then return end
-        busy = true
-        unlock.Text = t("checking")
-        local typed = input.Text:gsub("%s", "") ~= ""
-        local ok, left = false, "none"
-        if typed then ok, left = checkKey(input.Text) end
-        -- nothing typed or wrong digits, but the page did give this device a key: that is all it needs
-        local by = 0
-        if not ok and left ~= "device" and left ~= "stopped" then
-            local ok2, left2 = readyKey()
-            if ok2 then ok, left, by = true, left2, 1 end
-        end
-        busy = false
-        if opened or not gui.Parent then return end
-        if ok then openHub(left, by) return end
-        if unlock.Parent then unlock.Text = t("unlock") end
-        local none = left == "none"
-        track(none and "early" or "key_bad", HERE and HERE.s or "")
-        notify(keyProblem(left), none and C.warn or C.bad, 5)
-        if none and getBtn.Parent then                    -- show where to start
-            TweenService:Create(getBtn, TweenInfo.new(0.18, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 3, true),
-                                {BackgroundTransparency = 0.5}):Play()
-        end
-    end
-    unlock.MouseButton1Click:Connect(try)
-    input.FocusLost:Connect(function(enter) if enter then try() end end)
-end
-
----------------------------------------------------------------- main menu
-local rows = {}                 -- "<game>|<code id>" -> function that draws that row's tags and votes again
-local failed = {}               -- scripts that failed since the hub was opened
-local offer = nil               -- the "try this one" card
-local offerNext                 -- defined below
-
-local function keyOf(game, s) return game .. "|" .. codeId(s) end
-
--- runs a script. game = its slug. The hub stays open (owner, 2026-12-09: you try many scripts until one works)
-local function runScript(s, game)
-    local key = keyOf(game, s)
-    local t0 = os.clock()
-    local function broke(x, msg)
-        track("err", game, x, s.t)
-        if os.clock() - t0 > 20 then return end      -- it ran for a while: never pop up in the middle of a game
-        failed[key] = true
-        if rows[key] then rows[key]() end
-        forget(RECENT, "recent.json", game, s)
-        if gui.Parent then
-            showWindow(true)
-            offerNext(s, game, msg)
-        end
-    end
+---------------------------------------------------------------- menjalankan skrip
+local function runScript(s, slug)
     local ls = loadstring or load
     if not ls then notify(t("no_exec"), C.bad) return end
     local fn, err = ls(tostring(s.c or ""))
-    if not fn then broke(1, t("no_load", tostring(err):sub(1, 60))) return end
-    track("run", game, s.k and 1 or 0, s.t)
-    ran[key] = true
-    failed[key] = nil
-    remember(RECENT, "recent.json", game, s, 6)
-    -- a game the hub did not know: next time it opens the scripts used here
-    if game ~= INDEX.universal and FOUND ~= "id" and game ~= (HERE and HERE.s) then
-        PICKS[GAMEID] = game
+    if not fn then notify(t("fail_load", tostring(err):sub(1, 60)), C.bad, 5) return end
+    remember(RECENT, "recent.json", slug, s, 6)
+    if slug ~= INDEX.universal and (not HERE or slug ~= HERE.s) then   -- game yang belum dikenal: ingat pilihan ini
+        PICKS[GAMEID] = slug
         jwrite("places.json", PICKS)
     end
-    if rows[key] then rows[key]() end
     notify(t("running", tostring(s.t):sub(1, 40)), C.ok)
     task.spawn(function()
         local ok, e = pcall(fn)
-        if not ok then broke(2, t("script_error", tostring(e):sub(1, 70))) end
+        if not ok then notify(t("fail_run", tostring(e):sub(1, 70)), C.bad, 5) end
     end)
 end
 
--- the next script worth a try: not tried yet, not one that fails for most, the proven ones first
-local function nextAfter(game)
-    local g
-    for _, x in ipairs(INDEX.games) do if x.s == game then g = x end end
-    if not g then return nil end
-    local first
-    for _, s in ipairs(ordered(g, scriptsOf(g))) do
-        local key = keyOf(game, s)
-        if not ran[key] and not failed[key] and not s.old and type(s.f) ~= "table" then
-            if proven(s) then return s end
-            first = first or s
-        end
-    end
-    return first
+---------------------------------------------------------------- layout utama
+local side = new("Frame", {Parent = win, Size = UDim2.new(0, SB, 1, -44), Position = UDim2.fromOffset(0, 44),
+                           BackgroundColor3 = C.side, BorderSizePixel = 0})
+new("UIListLayout", {Parent = side, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
+pad(8).Parent = side
+local main = new("Frame", {Parent = win, Size = UDim2.new(1, -SB, 1, -44), Position = UDim2.fromOffset(SB, 44), BackgroundTransparency = 1})
+
+local search = new("TextBox", {Parent = main, Size = UDim2.new(1, -196, 0, 32), Position = UDim2.fromOffset(10, 8), Text = "",
+                               PlaceholderText = t("search"), PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = REG, TextSize = 13,
+                               BackgroundColor3 = C.panel2, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left},
+                       {corner(8), pad(0, 10)})
+local keyBtn = button(t("nokey"), {Parent = main, Size = UDim2.fromOffset(80, 32), Position = UDim2.new(1, -176, 0, 8), TextSize = 12})
+local sortBtn = button(t("sort_best"), {Parent = main, Size = UDim2.fromOffset(80, 32), Position = UDim2.new(1, -90, 0, 8), TextSize = 12})
+local list = new("ScrollingFrame", {Parent = main, Size = UDim2.new(1, -20, 1, -58), Position = UDim2.fromOffset(10, 50), BackgroundTransparency = 1,
+                                    BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y})
+accented(list, "ScrollBarImageColor3")
+new("UIListLayout", {Parent = list, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+
+local state = {mode = "game", current = HERE or UNIVERSAL, noKey = false, sort = "best"}
+local drawN, order = 0, 0
+local tabs = {}
+
+local function clearList()
+    drawN += 1
+    order = 0
+    list.CanvasPosition = Vector2.zero
+    for _, c in ipairs(list:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+    return drawN
 end
-local function closeOffer() if offer then offer:Destroy(); offer = nil end end
-offerNext = function(_, game, msg)
-    closeOffer()
-    task.spawn(function()
-        local s = nextAfter(game)
-        if not gui.Parent then return end
-        if not s then notify(msg or t("voted_down"), C.warn, 5) return end
-        closeOffer()
-        local card = new("Frame", {Parent = win, Size = UDim2.new(1, BAR and -SB - 26 or -32, 0, 76),
-                                   Position = UDim2.new(0, BAR and SB + 13 or 16, 1, 10), ZIndex = 30,
-                                   BackgroundColor3 = C.panel, BorderSizePixel = 0}, {corner(12), stroke(C.warn)})
-        offer = card
-        label({Parent = card, Text = t("next_title"), Font = BOLD, TextSize = 13, TextColor3 = C.warn, TextWrapped = false, ZIndex = 31,
-               Size = UDim2.new(1, -160, 0, 18), Position = UDim2.fromOffset(14, 8), TextTruncate = Enum.TextTruncate.AtEnd})
-        label({Parent = card, Text = tostring(s.t), Font = BOLD, TextSize = 14, TextWrapped = false, ZIndex = 31,
-               Size = UDim2.new(1, -160, 0, 20), Position = UDim2.fromOffset(14, 28), TextTruncate = Enum.TextTruncate.AtEnd})
-        label({Parent = card, Text = proven(s) and ("✓ " .. t("ran_ok", s.w[1], s.w[2])) or (msg or ""), TextSize = 11, TextWrapped = false,
-               ZIndex = 31, TextColor3 = proven(s) and C.ok or C.muted, Size = UDim2.new(1, -160, 0, 16),
-               Position = UDim2.fromOffset(14, 51), TextTruncate = Enum.TextTruncate.AtEnd})
-        local go = button(t("run"), {Size = UDim2.fromOffset(84, 40), Position = UDim2.new(1, -134, 0, 18), TextSize = 15, ZIndex = 31}, true)
-        go:FindFirstChild("Txt").ZIndex = 32
-        go.Parent = card
-        go.MouseButton1Click:Connect(function()
-            closeOffer()
-            track("next", game, 1, s.t)
-            runScript(s, game)
-        end)
-        local x = new("TextButton", {Parent = card, Size = UDim2.fromOffset(34, 40), Position = UDim2.new(1, -42, 0, 18), Text = "",
-                                     BackgroundTransparency = 1, AutoButtonColor = false, ZIndex = 31})
-        for _, rot in ipairs({45, -45}) do bar(x, 14, rot, 0, 0, C.muted).ZIndex = 32 end
-        x.MouseButton1Click:Connect(closeOffer)
-        TweenService:Create(card, TweenInfo.new(0.22), {Position = UDim2.new(0, BAR and SB + 13 or 16, 1, -86)}):Play()
-        task.delay(20, function() if offer == card then closeOffer() end end)
-    end)
+local function msg(str, col, h)
+    order += 1
+    return label({Parent = list, Text = str, TextColor3 = col or C.muted, TextWrapped = true, Size = UDim2.new(1, -6, 0, h or 36), LayoutOrder = order})
 end
 
--- one script: name, one line about it, a star, Run. The thumbs only show once it was run here (nobody can rate before)
-local function scriptRow(parentFrame, s, game, order, opt)
-    opt = opt or {}
-    local key = keyOf(game, s)
-    local row = new("Frame", {Parent = parentFrame, Size = UDim2.new(1, -6, 0, 56), BorderSizePixel = 0, LayoutOrder = order,
-                              BackgroundColor3 = CALM and not opt.best and C.bg or C.panel}, {corner(CALM and 10 or 12)})
-    if CALM then                                     -- a plain list: only the best pick stands out
-        if not opt.best then
-            new("Frame", {Parent = row, Size = UDim2.new(1, -28, 0, 1), Position = UDim2.new(0, 14, 1, 2), BackgroundColor3 = C.line, BorderSizePixel = 0})
-        end
-    elseif opt.best then stroke(SIDE and C.a1 or C.a2, 1.4).Parent = row end
-    local name = label({Parent = row, Text = tostring(s.t or "Script"), Font = BOLD, TextSize = 14, Position = UDim2.fromOffset(14, 8),
-                        TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false})
-    -- one line: what matters most in colour, then the rest; too long = "..."
-    local info = label({Parent = row, Text = "", TextSize = 12, Position = UDim2.fromOffset(14, 30), RichText = true, TextColor3 = C.muted,
-                        TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false})
-    local run = button(t("run"), {Size = UDim2.fromOffset(74, 36), Position = UDim2.new(1, -84, 0.5, -18), TextSize = CALM and 14 or 15},
-                       not CALM or opt.best == true)
-    run.Parent = row
-    local star = new("TextButton", {Parent = row, Size = UDim2.fromOffset(36, 36), Position = UDim2.new(1, -124, 0.5, -18), Text = "★",
-                                    Font = BOLD, TextSize = 20, BackgroundTransparency = 1, AutoButtonColor = false})
-    local upB = button("👍", {Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -200, 0.5, -17), TextSize = 15})
-    local dnB = button("👎", {Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -162, 0.5, -17), TextSize = 15})
-    upB.Parent, dnB.Parent = row, row
+local function matches(text, q)
+    local hay = tostring(text):lower()
+    for w in q:lower():gmatch("%S+") do if not hay:find(w, 1, true) then return false end end
+    return true
+end
 
-    local function paint()
-        if not row.Parent then return end
-        -- the one thing that matters most about it, in colour
-        local v = scores[game] and scores[game][s.t]
-        local up, dn = type(v) == "table" and tonumber(v[1]) or 0, type(v) == "table" and tonumber(v[2]) or 0
-        local state, col
-        if failed[key] then state, col = t("failed_here"), C.warn
-        elseif s.old then state, col = t("tag_old"), C.warn
-        elseif type(s.f) == "table" then state, col = t("ran_bad", s.f[1], s.f[2]), C.warn
-        elseif proven(s) then state, col = "✓ " .. t("ran_ok", s.w[1], s.w[2]), C.ok
-        elseif opt.new then state, col = t("tag_new"), C.a2
-        elseif s.top or s.pop then state, col = t("tag_pop"), C.a2 end
-        -- then: its game (on the favourites page), key or not, votes, maker
-        local more = {}
-        if opt.gameName then table.insert(more, opt.gameName) end
-        table.insert(more, s.k and t("tag_nokey") or t("tag_ownkey"))
-        if up + dn > 0 then table.insert(more, "👍 " .. up .. "  👎 " .. dn) end
-        if s.by and s.by ~= "" then table.insert(more, t("tag_by", s.by)) end
-        local plain = table.concat(more, "  ·  "):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-        info.Text = (state and (FLAT and '<font color="#%s">%s</font>   ' or '<font color="#%s"><b>%s</b></font>   '):format(col:ToHex(), state) or "") .. plain
-        star.TextColor3 = sameIn(FAV[game], s) and C.warn or Color3.fromRGB(62, 76, 97)
-        local rate = ran[key] == true
-        upB.Visible, dnB.Visible = rate, rate
-        local free = rate and -224 or -146
-        name.Size, info.Size = UDim2.new(1, free, 0, 20), UDim2.new(1, free, 0, 18)
-        upB.BackgroundColor3 = myVote[key] == 1 and C.ok or C.panel2
-        dnB.BackgroundColor3 = myVote[key] == 2 and C.bad or C.panel2
-    end
-    rows[key] = paint
-    paint()
-
-    local function vote(x)
-        if myVote[key] == x then return end
-        scores[game] = scores[game] or {}
-        local c = scores[game][s.t]
-        if type(c) ~= "table" then c = {0, 0}; scores[game][s.t] = c end
-        c[1], c[2] = tonumber(c[1]) or 0, tonumber(c[2]) or 0
-        if myVote[key] then c[myVote[key]] = math.max(0, c[myVote[key]] - 1) end
-        c[x] = c[x] + 1
-        myVote[key] = x
-        paint()
-        track("vote", game, x, s.t)
-        if x == 2 then offerNext(s, game) else notify(t("voted_up"), C.ok) end
-    end
-    upB.MouseButton1Click:Connect(function() vote(1) end)
-    dnB.MouseButton1Click:Connect(function() vote(2) end)
+local function scriptRow(s, slug, gameName)
+    order += 1
+    local row = new("Frame", {Parent = list, Size = UDim2.new(1, -6, 0, 54), BackgroundColor3 = C.panel, BorderSizePixel = 0, LayoutOrder = order}, {corner(10)})
+    label({Parent = row, Text = tostring(s.t or "Script"), Font = BOLD, Size = UDim2.new(1, -150, 0, 20), Position = UDim2.fromOffset(12, 7),
+           TextTruncate = Enum.TextTruncate.AtEnd})
+    local bits = {}
+    if gameName then table.insert(bits, gameName) end
+    if s.old then table.insert(bits, "! " .. t("old")) elseif proven(s) then table.insert(bits, "✓ " .. t("proven")) end
+    table.insert(bits, s.k and t("nokey_tag") or t("ownkey"))
+    if s.by and s.by ~= "" then table.insert(bits, tostring(s.by)) end
+    label({Parent = row, Text = table.concat(bits, "  ·  "), TextSize = 11, Size = UDim2.new(1, -150, 0, 18), Position = UDim2.fromOffset(12, 28),
+           TextColor3 = s.old and C.warn or (proven(s) and C.ok or C.muted), TextTruncate = Enum.TextTruncate.AtEnd})
+    local star = new("TextButton", {Parent = row, Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -124, 0.5, -17), Text = "★", Font = BOLD,
+                                    TextSize = 20, BackgroundTransparency = 1, AutoButtonColor = false})
+    local function paintStar() star.TextColor3 = indexIn(FAV[slug], s) and C.warn or C.star_off end
+    paintStar()
     star.MouseButton1Click:Connect(function()
-        local on = not sameIn(FAV[game], s)
-        if on then remember(FAV, "fav.json", game, s, 30) else forget(FAV, "fav.json", game, s) end
-        track("fav", game, on and 1 or 0, s.t)
-        paint()
-        notify(t(on and "fav_on" or "fav_off"), on and C.ok or C.text)
+        if indexIn(FAV[slug], s) then forget(FAV, "fav.json", slug, s) else remember(FAV, "fav.json", slug, s, 30) end
+        paintStar()
     end)
-    run.MouseButton1Click:Connect(function()
-        closeOffer()
-        runScript(s, game)
+    local run = button(t("run"), {Parent = row, Size = UDim2.fromOffset(78, 34), Position = UDim2.new(1, -86, 0.5, -17)}, true)
+    run.MouseButton1Click:Connect(function() runScript(s, slug) end)
+end
+
+local function gameRow(g)
+    order += 1
+    local b = new("TextButton", {Parent = list, Size = UDim2.new(1, -6, 0, 40), BackgroundColor3 = C.panel, Text = "", AutoButtonColor = false,
+                                 LayoutOrder = order}, {corner(10)})
+    label({Parent = b, Text = g.s == INDEX.universal and t("universal") or tostring(g.n), Font = BOLD, Size = UDim2.new(1, -130, 1, 0),
+           Position = UDim2.fromOffset(12, 0), TextTruncate = Enum.TextTruncate.AtEnd})
+    label({Parent = b, Text = t("scripts", tostring(g.c or 0)), TextSize = 12, TextColor3 = C.muted, Size = UDim2.new(0, 110, 1, 0),
+           Position = UDim2.new(1, -120, 0, 0), TextXAlignment = Enum.TextXAlignment.Right})
+    b.MouseEnter:Connect(function() b.BackgroundColor3 = C.panel2 end)
+    b.MouseLeave:Connect(function() b.BackgroundColor3 = C.panel end)
+    b.MouseButton1Click:Connect(function()
+        state.current, state.mode = g, "game"
+        search.Text = ""
+        if tabs.refresh then tabs.refresh() end
     end)
 end
 
--- another style: the hub starts once more and draws itself in it. What it knew goes along in KEEP; the old window only
--- closes when the new one is really there
-local restyling = false
-local picked            -- a game picked by hand stays picked when the language or the style changes
-for _, g in ipairs(INDEX.games) do if KEEP and g.s == KEEP.picked then picked = g end end
-local function setStyle(name, turned)
-    if restyling or (name == LOOK and not turned) then return end
-    restyling = true
-    local src = httpGet(SITE .. "/hub.lua")
-    local ls = loadstring or load
-    local fn = src and src:find("AllHack Hub", 1, true) and ls and ls(src)
-    if not fn or not gui.Parent then
-        restyling = false
-        if not turned and gui.Parent then notify(t("style_fail"), C.warn, 5) end
-        return
+local function sortedHits(src, q)
+    local out = {}
+    for _, s in ipairs(src) do
+        if (not state.noKey or s.k == true) and (q == "" or matches(tostring(s.t) .. " " .. tostring(s.by or ""), q)) then table.insert(out, s) end
     end
-    fwrite("look.txt", name)
-    G.AllHackRestyle = {waiting = waiting ~= false, ran = ran, myVote = myVote, picked = picked and picked.s}
-    waitN += 1                       -- the old window stops asking for the key
-    task.spawn(fn)
+    if state.sort == "az" then
+        table.sort(out, function(a, b) return norm(a.t) < norm(b.t) end)
+    end
+    return out
 end
 
--- the phone was turned: the other layout, once it stays that way
-local turnN = 0
-pcall(function()
-    local cam = workspace.CurrentCamera
-    cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-        turnN += 1
-        local me = turnN
-        task.delay(1, function()
-            local v = cam.ViewportSize
-            if me == turnN and PHONE and gui.Parent and v.X > 100 and v.Y > 100 and (v.X < v.Y and v.X < 560) ~= PORT then setStyle(LOOK, true) end
-        end)
-    end)
-end)
-
--- a switch, on or off. paint(on, works) draws it
-local function switch(parentFrame, pos, z)
-    local sw = new("TextButton", {Parent = parentFrame, Size = UDim2.fromOffset(50, 28), Position = pos, Text = "", ZIndex = z,
-                                  AutoButtonColor = false, BackgroundColor3 = C.line}, {corner(14)})
-    local knob = new("Frame", {Parent = sw, Size = UDim2.fromOffset(22, 22), BackgroundColor3 = C.white, BorderSizePixel = 0, ZIndex = z + 1},
-                     {corner(11)})
-    return sw, function(on, works)
-        sw.BackgroundColor3 = on and C.ok or C.line
-        knob.Position = UDim2.fromOffset(on and 25 or 3, 3)
-        knob.BackgroundTransparency = works ~= false and 0 or 0.6
+local function showScripts(g, q)
+    local me = clearList()
+    if not g then msg(t("not_found"), C.warn, 40) return end
+    msg(t("loading"))
+    local all = ordered(scriptsOf(g))
+    if me ~= drawN then return end
+    me = clearList()
+    if g == state.current and not HERE and g ~= UNIVERSAL then msg(t("not_found"), C.warn, 40) end
+    local hits = sortedHits(all, q)
+    if #hits == 0 then msg(t("none")) return end
+    for i, s in ipairs(hits) do
+        if i > 200 then break end
+        scriptRow(s, g.s)
+        if i % 12 == 0 then task.wait(); if me ~= drawN then return end end
     end
 end
 
--- game tools (owner, 2026-12-22): work in every game. TOOLS outlives this window (a change of style, the hub started again)
+local function showGames(q)
+    local me = clearList()
+    local n = 0
+    for _, g in ipairs(INDEX.games) do
+        if (not state.noKey or (g.k or 0) > 0) and (q == "" or matches(g.n .. (g.s == INDEX.universal and " " .. t("universal") or ""), q)) then
+            n += 1
+            if n > 150 then break end
+            gameRow(g)
+            if n % 25 == 0 then task.wait(); if me ~= drawN then return end end
+        end
+    end
+    if n == 0 then msg(t("none")) end
+end
+
+local function showFavs(q)
+    local me = clearList()
+    msg(t("loading"))
+    local rows = {}
+    for _, g in ipairs(INDEX.games) do
+        if type(FAV[g.s]) == "table" and #FAV[g.s] > 0 then
+            local all = scriptsOf(g)
+            if me ~= drawN then return end
+            for _, r in ipairs(FAV[g.s]) do
+                local s = findIn(all, r)
+                if s then table.insert(rows, {s = s, g = g}) end
+            end
+        end
+    end
+    me = clearList()
+    local n = 0
+    for _, x in ipairs(rows) do
+        if (not state.noKey or x.s.k == true) and (q == "" or matches(tostring(x.s.t) .. " " .. x.g.n, q)) then
+            n += 1
+            scriptRow(x.s, x.g.s, x.g.s == INDEX.universal and t("universal") or tostring(x.g.n))
+        end
+    end
+    if n == 0 then msg(t(#rows == 0 and "favempty" or "none"), nil, 40) end
+end
+
+---------------------------------------------------------------- alat
 local TOOLS = type(G.AllHackTools) == "table" and G.AllHackTools or {}
 G.AllHackTools = TOOLS
-local tool = {}
-function tool.awake(on)                 -- Roblox kicks after 20 minutes without input: answer its warning with a click
+local function setAwake(on)
     if TOOLS.idle then pcall(function() TOOLS.idle:Disconnect() end); TOOLS.idle = nil end
     if on then
         pcall(function()
             local vu = game:GetService("VirtualUser")
-            TOOLS.idle = LP.Idled:Connect(function()
-                pcall(function() vu:CaptureController(); vu:ClickButton2(Vector2.new()) end)
-            end)
+            TOOLS.idle = LP.Idled:Connect(function() pcall(function() vu:CaptureController(); vu:ClickButton2(Vector2.new()) end) end)
         end)
     end
+    fwrite("awake.txt", TOOLS.idle and "1" or "0")
     return TOOLS.idle ~= nil
 end
-local EFFECTS = {"ParticleEmitter", "Trail", "Smoke", "Fire", "Sparkles", "PostEffect"}
-function tool.light(on)                 -- shadows and effects off; everything it changed is remembered and comes back
-    local was = TOOLS.lag
-    if was then
-        TOOLS.lag = nil
-        for _, c in ipairs(was.conns) do pcall(function() c:Disconnect() end) end
-        pcall(function() game:GetService("Lighting").GlobalShadows = was.shadows end)
-        if was.quality then pcall(function() ROBLOX_SETTINGS().Rendering.QualityLevel = was.quality end) end
-        for o in pairs(was.off) do pcall(function() o.Enabled = true end) end
-    end
-    if not on then return end
-    local now = {conns = {}, off = {}}
-    TOOLS.lag = now
-    local L = game:GetService("Lighting")
-    pcall(function() now.shadows = L.GlobalShadows; L.GlobalShadows = false end)
-    pcall(function()
-        local r = ROBLOX_SETTINGS().Rendering
-        now.quality = r.QualityLevel
-        r.QualityLevel = Enum.QualityLevel.Level01
-    end)
-    local function quiet(o)
-        for _, c in ipairs(EFFECTS) do
-            if o:IsA(c) then
-                if o.Enabled then now.off[o] = true; o.Enabled = false end
-                return
-            end
-        end
-    end
-    for _, place in ipairs({workspace, L}) do
-        pcall(function()
-            table.insert(now.conns, place.DescendantAdded:Connect(function(o) pcall(quiet, o) end))
-            table.insert(now.conns, place.DescendantRemoving:Connect(function(o) now.off[o] = nil end))
-        end)
-        task.spawn(function()
-            for i, o in ipairs(place:GetDescendants()) do
-                if TOOLS.lag ~= now then return end
-                pcall(quiet, o)
-                if i % 1500 == 0 then task.wait() end          -- in pieces: no freeze in big games
-            end
-        end)
-    end
-end
+if fread("awake.txt") == "1" then setAwake(true) end
+
 local moving = false
-function tool.go(how)                   -- "same" server again, "new" = another one, "quiet" = the one with the fewest players
+local function teleportTo(other)
     if moving then return end
     moving = true
-    notify(t("tl_wait"), C.text, 8)
+    notify(t("wait"), C.text, 8)
     local ok = pcall(function()
         local TS = game:GetService("TeleportService")
-        if not tool.watch then
-            tool.watch = true
-            pcall(function()
-                TS.TeleportInitFailed:Connect(function(who) if who == LP then moving = false; notify(t("tl_fail"), C.warn, 5) end end)
-            end)
-        end
-        if how == "same" then
+        if not other then
             if #Players:GetPlayers() > 1 then TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) else TS:Teleport(game.PlaceId, LP) end
             return
         end
-        local d = getJSON("https://games.roblox.com/v1/games/" .. string.format("%d", game.PlaceId) .. "/servers/Public?limit=100&excludeFullGames=true&sortOrder="
-            .. (how == "quiet" and "Asc" or "Desc"))
+        local d = getJSON("https://games.roblox.com/v1/games/" .. string.format("%d", game.PlaceId) .. "/servers/Public?limit=100&excludeFullGames=true")
         local free = {}
         for _, s in ipairs(type(d) == "table" and type(d.data) == "table" and d.data or {}) do
             local n, max = tonumber(s.playing), tonumber(s.maxPlayers)
-            if type(s.id) == "string" and s.id ~= game.JobId and n and max and n < max then table.insert(free, {id = s.id, n = n}) end
+            if type(s.id) == "string" and s.id ~= game.JobId and n and max and n < max then table.insert(free, s.id) end
         end
-        if how == "quiet" then table.sort(free, function(a, b) return a.n < b.n end) end
-        local to = free[how == "quiet" and 1 or #free > 0 and Random.new():NextInteger(1, #free) or 1]
-        if to then TS:TeleportToPlaceInstance(game.PlaceId, to.id, LP)
-        elseif how == "quiet" then error("no list")
-        else TS:Teleport(game.PlaceId, LP) end                 -- no list: Roblox picks one
+        if #free > 0 then TS:TeleportToPlaceInstance(game.PlaceId, free[Random.new():NextInteger(1, #free)], LP) else TS:Teleport(game.PlaceId, LP) end
     end)
-    if not ok then moving = false; notify(t("tl_fail"), C.warn, 5) end
+    if not ok then notify(t("tfail"), C.warn, 5) end
     task.delay(15, function() moving = false end)
 end
-if fread("awake.txt") == "1" then tool.awake(true) end
 
-local refoot = function() end           -- draws the line at the bottom of the menu again
-settings = function()
-    local ov = new("TextButton", {Parent = win, Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.bg, BackgroundTransparency = 0.25,
-                                  Text = "", AutoButtonColor = false, ZIndex = 40})
-    local tall = PHONE and 240 or 336
-    -- a button, so a tap inside does not close it
-    local box = new("TextButton", {Parent = ov, Size = UDim2.fromOffset(PORT and 406 or 480, tall), Position = UDim2.fromScale(0.5, 0.5), Text = "",
-                                   AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.panel, ZIndex = 41},
-                    {corner(14), stroke(C.line)})
-    label({Parent = box, Text = t("settings"), Font = BOLD, TextSize = 16, Size = UDim2.new(1, -120, 0, 24), ZIndex = 42,
-           Position = UDim2.fromOffset(18, 14), TextWrapped = false})
-    label({Parent = box, Text = "v" .. VERSION, TextSize = 12, TextColor3 = C.muted, Size = UDim2.fromOffset(80, 24), ZIndex = 42,
-           Position = UDim2.new(1, -98, 0, 14), TextXAlignment = Enum.TextXAlignment.Right, TextWrapped = false})
-    fit({Parent = box, Text = t("set_reopen"), Size = UDim2.new(1, -110, 0, 20), Position = UDim2.fromOffset(18, 52), ZIndex = 42,
-         Font = BOLD}, 14)
-    fit({Parent = box, Text = t(CAN_REOPEN and "set_reopen_sub" or "set_reopen_no"), Size = UDim2.new(1, -110, 0, 30), ZIndex = 42,
-         TextColor3 = C.muted, Position = UDim2.fromOffset(18, 73), TextYAlignment = Enum.TextYAlignment.Top}, 12)
-    local sw, drawSw = switch(box, UDim2.new(1, -68, 0, 56), 42)
-    local function paint() drawSw(CAN_REOPEN and REOPEN, CAN_REOPEN) end
+local function toolRow(titleKey, fn, getState)
+    order += 1
+    local row = new("TextButton", {Parent = list, Size = UDim2.new(1, -6, 0, 46), BackgroundColor3 = C.panel, Text = "", AutoButtonColor = false,
+                                   LayoutOrder = order}, {corner(10)})
+    label({Parent = row, Text = t(titleKey), Font = BOLD, Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(14, 0)})
+    local dot
+    if getState then
+        dot = new("Frame", {Parent = row, Size = UDim2.fromOffset(14, 14), Position = UDim2.new(1, -30, 0.5, -7), BorderSizePixel = 0}, {corner(7)})
+    end
+    local function paint() if dot then dot.BackgroundColor3 = getState() and C.ok or C.line end end
     paint()
-    sw.MouseButton1Click:Connect(function()
-        if not CAN_REOPEN then notify(t("set_reopen_no"), C.warn) return end
-        REOPEN = not REOPEN
-        fwrite("reopen.txt", REOPEN and "1" or "0")
-        armReopen()
-        paint()
-    end)
-    label({Parent = box, Text = t("style"), Font = BOLD, TextSize = 14, Size = UDim2.new(1, -36, 0, 20), ZIndex = 42,
-           Position = UDim2.fromOffset(18, 116), TextWrapped = false})
-    for i, k in ipairs(LOOKS) do
-        local b = button(t("st_" .. k), {Size = UDim2.new(1 / 3, -18, 0, 36), Position = UDim2.new((i - 1) / 3, 18 - (i - 1) * 9, 0, 142), TextSize = 13, ZIndex = 43}, k == LOOK)
-        if b:FindFirstChild("Txt") then b.Txt.ZIndex = 44 end
-        b.Parent = box
-        b.MouseButton1Click:Connect(function()
-            if k == LOOK then return end
-            if not restyling then b.Text = "..." end
-            setStyle(k)
-            if b.Parent then b.Text = t("st_" .. k) end
-        end)
-    end
-    fit({Parent = box, Text = t("color"), Font = BOLD, Size = UDim2.new(1, -302, 0, 20), Position = UDim2.fromOffset(18, 197), ZIndex = 42}, 14)
-    for i, a in ipairs(ACCENTS) do
-        local on = a[1] == ACCENT
-        local b = new("TextButton", {Parent = box, Name = "accent_" .. a[1], Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -274 + (i - 1) * 44, 0, 190), Text = "", ZIndex = 43,
-                                     AutoButtonColor = false, BackgroundTransparency = 1}, {corner(17)})
-        new("Frame", {Parent = b, Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(4, 4), BackgroundColor3 = a[2], BorderSizePixel = 0, ZIndex = 44}, {corner(13)})
-        if on then stroke(C.white, 2).Parent = b end
-        b.MouseButton1Click:Connect(function()
-            if on then return end
-            ov:Destroy()
-            recolor(a[1])
-            settings()
-        end)
-    end
-    if not PHONE then
-        label({Parent = box, Text = t("pick_key"), Font = BOLD, TextSize = 14, Size = UDim2.new(1, -36, 0, 20), ZIndex = 42,
-               Position = UDim2.fromOffset(18, 244), TextWrapped = false})
-        local keyRow = new("Frame", {Parent = box, Size = UDim2.new(1, -36, 0, 38), Position = UDim2.fromOffset(18, 272), ZIndex = 42,
-                                     BackgroundTransparency = 1})
-        new("UIListLayout", {Parent = keyRow, FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
-                             SortOrder = Enum.SortOrder.LayoutOrder})
-        for i, k in ipairs(KEYS) do
-            local b = button(KEYNAME[k], {Size = UDim2.fromOffset(82, 38), TextSize = 13, LayoutOrder = i, ZIndex = 43}, k == TOGGLE)
-            if b:FindFirstChild("Txt") then b.Txt.ZIndex = 44 end
-            b.Parent = keyRow
-            b.MouseButton1Click:Connect(function()
-                TOGGLE = k
-                fwrite("toggle.txt", k)
-                ov:Destroy()
-                refoot()
-                notify(t("key_set", KEYNAME[k]), C.ok)
-            end)
-        end
-    end
-    ov.MouseButton1Click:Connect(function() ov:Destroy() end)
+    row.MouseButton1Click:Connect(function() fn(); paint() end)
+end
+local function showTools()
+    clearList()
+    toolRow("rejoin", function() teleportTo(false) end)
+    toolRow("hop", function() teleportTo(true) end)
+    toolRow("awake", function() setAwake(TOOLS.idle == nil) end, function() return TOOLS.idle ~= nil end)
 end
 
-gearBtn.MouseButton1Click:Connect(function() settings() end)
-
-local told = KEEP ~= nil      -- "3 new scripts" is said once
-showMain = function(mode)               -- mode = the page to open: "game", "games", "universal", "fav" or "tools"
-    tallWindow(true)
-    clear()
-    closeOffer()
-    keyUI = nil
-    rows = {}
-    rerender = function() showMain(mode) end           -- the same page again
-    local tabs = {}
-    local current = mode == "universal" and UNIVERSAL or picked or HERE or UNIVERSAL
-    local top = new("Frame", {Parent = body, Size = BAR and UDim2.new(0, SB - 20, 0, 190) or UDim2.new(1, -32, 0, 36),
-                                 Position = BAR and UDim2.fromOffset(10, 6) or UDim2.fromOffset(16, PORT and 50 or 10), BackgroundTransparency = 1})
-    if not PORT then new("UIListLayout", {Parent = top, FillDirection = BAR and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal, Padding = UDim.new(0, BAR and 4 or 8),
-                         SortOrder = Enum.SortOrder.LayoutOrder}) end
-    local box = hsearch
-    box.Text = ""
-    box.PlaceholderText = t("search")
-    box.Visible = true
-    -- the row above the list: how to sort, then the filters (swipe or scroll sideways for more)
-    local X, Y, CH = BAR and SB + 14 or 16, BAR and 4 or PORT and 132 or 54, PHONE and 32 or 28
-    local chips = new("Frame", {Parent = body, Size = UDim2.new(1, BAR and -SB - 28 or -32, 0, CH), Position = UDim2.fromOffset(X, Y), BackgroundTransparency = 1})
-    local sortBtn = new("TextButton", {Parent = chips, Size = UDim2.new(0, 116, 1, 0), BackgroundColor3 = C.panel, Text = "", AutoButtonColor = false},
-                        {corner(8), frame()})
-    local sortTxt = fit({Parent = sortBtn, Text = "", Font = BOLD, Size = UDim2.new(1, -34, 1, -8), Position = UDim2.fromOffset(10, 4)}, 12)
-    bar(sortBtn, 6, 45, 0, 0, C.muted).Position = UDim2.new(1, -16, 0.5, 0)
-    bar(sortBtn, 6, -45, 0, 0, C.muted).Position = UDim2.new(1, -12, 0.5, 0)
-    local strip = new("ScrollingFrame", {Parent = chips, Size = UDim2.new(1, -124, 1, PHONE and 0 or 5), Position = UDim2.fromOffset(124, 0), BackgroundTransparency = 1,
-                                         BorderSizePixel = 0, ScrollBarThickness = PHONE and 0 or 3, ScrollBarImageColor3 = C.line, ScrollingDirection = Enum.ScrollingDirection.X,
-                                         CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X})
-    new("UIListLayout", {Parent = strip, FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
-    local list = new("ScrollingFrame", {Parent = body, BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
-                                        ScrollBarImageColor3 = C.a2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y})
-    local ROLL = PHONE and not BAR and not PORT          -- little height and tabs on top: there the row scrolls away with the list
-    if ROLL then chips.Parent, chips.LayoutOrder, chips.Size = list, -1, UDim2.new(1, -6, 0, CH) end
-    local function room(on)                   -- with or without that row
-        chips.Visible = on
-        local y = Y + (on and not ROLL and CH + 8 or 0)
-        list.Position = UDim2.fromOffset(X - 2, y)
-        list.Size = UDim2.new(1, BAR and -SB - 20 or -24, 1, -y - (BAR and 8 or PHONE and 44 or 38))
+local function showSettings()
+    clearList()
+    order += 1
+    local card = new("Frame", {Parent = list, Size = UDim2.new(1, -6, 0, 150), BackgroundColor3 = C.panel, BorderSizePixel = 0, LayoutOrder = order}, {corner(10)})
+    label({Parent = card, Text = t("accent"), Font = BOLD, Size = UDim2.new(1, -24, 0, 20), Position = UDim2.fromOffset(12, 10)})
+    for i, name in ipairs(ACC_ORDER) do
+        local b = new("TextButton", {Parent = card, Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(12 + (i - 1) * 40, 36), Text = "",
+                                     BackgroundColor3 = ACC[name], AutoButtonColor = false}, {corner(16)})
+        if name == accent then stroke(C.white, 2).Parent = b end
+        b.MouseButton1Click:Connect(function() setAccent(name); showSettings() end)
     end
-    room(false)
-    pad(2, 0, 4, 2).Parent = list             -- room for the coloured frame of the best pick
-    new("UIListLayout", {Parent = list, Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder})
-    local foot = new("Frame", {Parent = body, Size = BAR and UDim2.new(0, SB - 20, 0, 66) or UDim2.new(1, -32, 0, PHONE and 34 or 26),
-                               Position = BAR and UDim2.new(0, 10, 1, -74) or UDim2.new(0, 16, 1, PHONE and -39 or -31),
-                               BackgroundTransparency = 1})
-    local left = fit({Parent = foot, Text = "", TextColor3 = C.muted, Size = BAR and UDim2.new(1, -14, 0, 28) or UDim2.new(1, -120, 1, 0),
-                      Position = UDim2.fromOffset(BAR and 12 or 0, 0)}, BAR and 11 or 12)
-    local gear = button(t("settings"), {Size = BAR and UDim2.new(1, 0, 0, 32) or UDim2.fromOffset(110, PHONE and 32 or 24),
-                                       Position = BAR and UDim2.fromOffset(0, 34) or UDim2.new(1, -110, 0, 1), TextSize = BAR and 13 or 12})
-    gear.Parent = foot
-    if not BAR then left.Size = UDim2.new(1, -238, 1, 0) end          -- beside it: Game tools
-    local function footer()
-        local h = math.floor(keyLeft / 3600)
-        local m = math.floor((keyLeft % 3600) / 60)
-        left.Text = (LIFE and t("life_on") or t("footer", string.format("%dh %02dm", h, m)))
-            .. (PHONE and "" or (BAR and "\n" or "  ·  ") .. t("hides", KEYNAME[TOGGLE]))
+    label({Parent = card, Text = t("togglekey"), Font = BOLD, Size = UDim2.new(1, -24, 0, 20), Position = UDim2.fromOffset(12, 82)})
+    for i, k in ipairs(TOGGLE_KEYS) do
+        local b = button(k, {Parent = card, Size = UDim2.fromOffset(78, 30), Position = UDim2.fromOffset(12 + (i - 1) * 84, 108), TextSize = 11}, k == TOGGLE)
+        b.MouseButton1Click:Connect(function() TOGGLE = k; fwrite("toggle.txt", k); showSettings() end)
     end
-    footer()
-    refoot = footer
-    gear.MouseButton1Click:Connect(function() settings() end)
-
-    mode = mode or "game"
-    local on, sortBy, sortGames = {}, "best", "best"          -- the filters in use, how to sort scripts, games
-    local draw
-    local drawN = 0                   -- a newer list ends the drawing of an older one
-    local order = 0
-    local openSort = function() end
-    sortBtn.MouseButton1Click:Connect(function() openSort() end)
-    local function clearList()
-        drawN += 1
-        order = 0
-        list.CanvasPosition = Vector2.new(0, 0)
-        for _, c in ipairs(list:GetChildren()) do if c:IsA("GuiObject") and c ~= chips then c:Destroy() end end
-        return drawN
-    end
-    local function alive(me) return me == drawN and list.Parent ~= nil end
-    local function text(str, h, col, bold)
-        order += 1
-        return label({Parent = list, Text = str, TextSize = bold and 13 or 14, Font = bold and BOLD or REG, TextColor3 = col or C.muted,
-                      Size = UDim2.new(1, -6, 0, h), LayoutOrder = order, TextWrapped = not bold})
-    end
-    local function heading(str) text(str, 20, C.muted, true) end
-
-    local showScripts
-    local function openGame(g)
-        current, picked = g, g
-        mode, on = "game", {}
-        track("game", g.s)
-        box.Text = ""
-        for name, tb in pairs(tabs) do paintTab(tb, name == "game") end
-        tabs.game.Text = tostring(g.n):sub(1, 22)
-        task.spawn(showScripts, "")
-    end
-    local function gameRow(g)
-        order += 1
-        local b = new("TextButton", {Parent = list, Size = UDim2.new(1, -6, 0, 42), BackgroundColor3 = CALM and C.bg or C.panel, Text = "",
-                                     AutoButtonColor = false, LayoutOrder = order}, {corner(10)})
-        label({Parent = b, Text = g.s == INDEX.universal and t("universal") or tostring(g.n), Font = BOLD, TextSize = 14,
-               Size = UDim2.new(1, -140, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
-               TextWrapped = false})
-        label({Parent = b, Text = t("n_scripts", commas(g.c)), TextSize = 13, TextColor3 = C.a2, Font = BOLD,
-               Size = UDim2.new(0, 120, 1, 0), Position = UDim2.new(1, -134, 0, 0),
-               TextXAlignment = Enum.TextXAlignment.Right, TextWrapped = false})
-        b.MouseEnter:Connect(function() b.BackgroundColor3 = C.hover end)
-        b.MouseLeave:Connect(function() b.BackgroundColor3 = CALM and C.bg or C.panel end)
-        b.MouseButton1Click:Connect(function() openGame(g) end)
-    end
-
-    -- the row above the list: counts = {{filter, how many}}, sorts = {{id, words}}
-    local function filters(counts, sorts, now, set)
-        room(true)
-        for _, c in ipairs(strip:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-        for _, x in ipairs(sorts) do if x[1] == now then sortTxt.Text = x[2] end end
-        openSort = function()
-            dropMenu(sorts, now, 170, UDim2.fromOffset(X, 53 + Y + CH + 4), 0, function(id)
-                set(id)
-                draw(box.Text)
-            end)
-        end
-        for i, c in ipairs(counts) do
-            local yes = on[c[1]] == true
-            if c[2] > 0 or yes then
-                local b = new("TextButton", {Parent = strip, Name = "f_" .. c[1], Size = UDim2.fromOffset(0, CH), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = i, AutoButtonColor = false,
-                                             Font = BOLD, TextSize = 12, Text = t("f_" .. c[1]) .. "  " .. commas(c[2]), TextColor3 = yes and C.white or C.muted,
-                                             BackgroundColor3 = yes and C.a1 or C.panel}, {corner(8), pad(0, 12), not yes and frame() or nil})
-                b.MouseButton1Click:Connect(function()
-                    on[c[1]] = not yes or nil
-                    draw(box.Text)
-                end)
-            end
-        end
-    end
-    -- for scripts: only filters that fit something here. The number = how many are left with it and the ones already on
-    local function passes(s)
-        local x = tagsOf(s)
-        for k in pairs(on) do if not x[k] then return false end end
-        return true
-    end
-    local function scriptFilters(all)
-        if #all < 4 then room(false) return end
-        local total, now, keys = {}, {}, {}
-        for _, s in ipairs(all) do
-            local fit1 = passes(s)
-            for k in pairs(tagsOf(s)) do
-                total[k] = (total[k] or 0) + 1
-                if fit1 then now[k] = (now[k] or 0) + 1 end
-            end
-        end
-        for i, k in ipairs(FEATS) do if total[k] then table.insert(keys, {k, i}) end end
-        table.sort(keys, function(a, b) if total[a[1]] ~= total[b[1]] then return total[a[1]] > total[b[1]] end return a[2] < b[2] end)
-        local counts = {{"nokey", now.nokey or 0}, {"fine", now.fine or 0}}
-        for _, k in ipairs(keys) do table.insert(counts, {k[1], now[k[1]] or 0}) end
-        filters(counts, {{"best", t("so_best")}, {"used", t("so_used")}, {"rated", t("so_rated")}, {"az", t("so_az")}}, sortBy, function(x) sortBy = x end)
-    end
-    local function kept(all)
-        local out = {}
-        for _, s in ipairs(all) do if passes(s) then table.insert(out, s) end end
-        return out
-    end
-    local function gameText(g) return g.s == INDEX.universal and g.n .. " " .. t("universal") or g.n end
-    local function scriptText(s) return tostring(s.t) .. " " .. tostring(s.by or "") end
-
-    local function showGames(q)
-        local me = clearList()
-        local n = 0
-        if q == "" and not next(on) and sortGames == "best" then
-            if not HERE then text(t("not_found"), 34, C.warn) end
-            -- the games played last, on top
-            local last = {}
-            for _, g in ipairs(INDEX.games) do
-                local r = RECENT[g.s]
-                if g.s ~= INDEX.universal and type(r) == "table" and r[1] then table.insert(last, {g = g, at = tonumber(r[1].at) or 0}) end
-            end
-            table.sort(last, function(a, b) return a.at > b.at end)
-            if last[1] then
-                heading(t("played_last"))
-                for i = 1, math.min(3, #last) do gameRow(last[i].g) end
-                heading(t("all_games"))
-            end
-        end
-        local all, free = {}, 0
-        for _, g in ipairs(INDEX.games) do
-            if (g.k or 0) > 0 then free += 1 end
-            if not on.nokey or (g.k or 0) > 0 then table.insert(all, g) end
-        end
-        filters({{"nokey", free}}, {{"best", t("so_most")}, {"az", t("so_az")}}, sortGames, function(x) sortGames = x end)
-        for _, g in ipairs(sorted(search(all, q, gameText), sortGames)) do
-            n += 1
-            if n > 150 then break end
-            gameRow(g)
-            if n % 25 == 0 then task.wait() if not alive(me) then return end end      -- in pieces: phones stay smooth
-        end
-        if n == 0 then text(t("no_game"), 40) end
-    end
-
-    showScripts = function(q)
-        local me = clearList()
-        if not current then text(t("pick_game"), 40) return end
-        local game = current
-        text(t("loading_scripts", tostring(game.n)), 40)
-        local src = scriptsOf(game)
-        local all = ordered(game, src)
-        if not alive(me) then return end
-        me = clearList()
-        if #all == 0 then room(false); text(t("no_scripts"), 40) return end
-        scriptFilters(all)
-        local plain = q == "" and not next(on) and sortBy == "best"       -- nothing typed or picked: the page with its parts
-        local fresh = markNew(game.s, src)
-        local count, shown = 0, {}
-        local function add(s, opt)
-            shown[codeId(s)] = true
-            order += 1
-            count += 1
-            scriptRow(list, s, game.s, order, opt)
-            if count % 12 == 0 then task.wait() return alive(me) end
-            return true
-        end
-        if plain then
-            -- 1. yours: favourites, then what you used last
-            local mine = {}
-            for _, src2 in ipairs({FAV[game.s] or {}, RECENT[game.s] or {}}) do
-                for _, r in ipairs(src2) do
-                    local s = #mine < 5 and findIn(all, r)
-                    if s and not table.find(mine, s) then table.insert(mine, s) end
-                end
-            end
-            if #mine > 0 then
-                heading(t("your_scripts"))
-                for _, s in ipairs(mine) do add(s, {new = fresh[codeId(s)]}) end
-            end
-            -- 2. the one with the best reports from players (the list's order; without a key of its own if there is one).
-            -- Already shown above = no second best with that name
-            local best
-            for _, s in ipairs(all) do
-                if proven(s) and not failed[keyOf(game.s, s)] and (not best or (s.k and not best.k)) then best = s end
-            end
-            if best and not shown[codeId(best)] then
-                heading(t("best_pick"))
-                add(best, {best = true})
-            end
-            -- 3. new since the last visit
-            local news, n = {}, 0
-            for _, s in ipairs(all) do
-                if fresh[codeId(s)] then
-                    n += 1
-                    if not shown[codeId(s)] and #news < 5 then table.insert(news, s) end
-                end
-            end
-            if #news > 0 then
-                heading(t("new_since"))
-                for _, s in ipairs(news) do add(s, {new = true}) end
-            end
-            if n > 0 and not told and game == HERE then
-                told = true
-                task.delay(3.6, function() notify(t(n == 1 and "new_one" or "new_toast", tostring(n)), C.a2, 4) end)
-            end
-            if next(shown) then heading(t("all_scripts") .. "  " .. commas(#all)) end
-        end
-        local hits, sure = search(kept(all), q, scriptText)
-        if not plain and #hits > 0 then heading(t(#hits == 1 and "n_script" or "n_scripts", commas(#hits))) end
-        local n = 0
-        for _, s in ipairs(sorted(hits, sortBy, function() return game.s end)) do
-            if not (plain and shown[codeId(s)]) then
-                n += 1
-                if n > 200 then break end
-                if not add(s, {new = fresh[codeId(s)]}) then return end
-            end
-        end
-        -- typed the name of a game: it is one tap away
-        if q ~= "" then
-            local games, exact = search(INDEX.games, q, gameText)
-            if #games > 0 and (exact or not (sure and n > 0)) then
-                heading(t("all_games"))
-                for i = 1, math.min(4, #games) do gameRow(games[i]) end
-                n += 1
-            end
-        end
-        if n == 0 and not plain then text(t("no_scripts"), 40) end
-    end
-
-    local function showFavs(q)
-        local me = clearList()
-        local slugs = {}
-        for _, g in ipairs(INDEX.games) do if type(FAV[g.s]) == "table" and #FAV[g.s] > 0 then table.insert(slugs, g) end end
-        table.sort(slugs, function(a, b)          -- this game first, then the star given last
-            if (a == HERE) ~= (b == HERE) then return a == HERE end
-            return (tonumber(FAV[a.s][1].at) or 0) > (tonumber(FAV[b.s][1].at) or 0)
-        end)
-        local n = 0
-        if #slugs > 0 then text(t("checking"), 40) end
-        for _, g in ipairs(slugs) do
-            scriptsOf(g)
-            scoresOf(g)
-            if not alive(me) then return end
-        end
-        clearList()
-        local all, home = {}, {}
-        for _, g in ipairs(slugs) do
-            for _, r in ipairs(FAV[g.s] or {}) do
-                local s = findIn(scriptsOf(g), r)
-                if s and not home[s] then home[s] = g; table.insert(all, s) end
-            end
-        end
-        scriptFilters(all)
-        local hits = search(kept(all), q, function(s) return scriptText(s) .. " " .. gameText(home[s]) end)
-        for _, s in ipairs(sorted(hits, sortBy, function(s) return home[s].s end)) do
-            order += 1
-            scriptRow(list, s, home[s].s, order, {gameName = home[s].s == INDEX.universal and t("universal") or tostring(home[s].n)})
-        end
-        if #hits == 0 then text(t(#all == 0 and "fav_empty" or "no_scripts"), 60) end
-    end
-
-    -- game tools: cards, two beside each other (upright: below each other)
-    local function showTools()
-        clearList()
-        room(false)
-        local cards = {
-            {"🔄", "rejoin", function() tool.go("same") end},
-            {"🌍", "new", function() tool.go("new") end},
-            {"👤", "quiet", function() tool.go("quiet") end},
-            {"🔗", "friend", function()
-                if copy('loadstring(game:HttpGet("' .. SITE .. '/hub.lua"))()') then notify(t("tl_copied"), C.ok) else notify("allhack.net/hub", C.warn) end
-            end},
-            {"💤", "awake", function()
-                local yes = tool.awake(TOOLS.idle == nil)
-                fwrite("awake.txt", yes and "1" or "0")
-                return yes
-            end, function() return TOOLS.idle ~= nil end},
-            {"⚡", "light", function() tool.light(TOOLS.lag == nil) end, function() return TOOLS.lag ~= nil end},
-        }
-        heading(t("tl_head"))
-        local line
-        for i, c in ipairs(cards) do
-            if PORT or i % 2 == 1 then
-                order += 1
-                line = new("Frame", {Parent = list, Size = UDim2.new(1, -6, 0, 62), BackgroundTransparency = 1, LayoutOrder = order})
-            end
-            local b = new("TextButton", {Parent = line, Name = "tool_" .. c[2], Size = PORT and UDim2.fromScale(1, 1) or UDim2.new(0.5, -4, 1, 0), Text = "", AutoButtonColor = false,
-                                         Position = PORT and UDim2.new() or UDim2.new(0.5 * ((i - 1) % 2), 4 * ((i - 1) % 2), 0, 0), BackgroundColor3 = C.panel}, {corner(12), frame()})
-            label({Parent = b, Text = c[1], TextSize = 20, Size = UDim2.fromOffset(30, 62), Position = UDim2.fromOffset(8, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
-            local free = c[4] and -108 or -52
-            fit({Parent = b, Text = t("tl_" .. c[2]), Font = BOLD, Size = UDim2.new(1, free, 0, 20), Position = UDim2.fromOffset(44, 8)}, 14)
-            fit({Parent = b, Text = t("tl_" .. c[2] .. "2"), TextColor3 = C.muted, Size = UDim2.new(1, free, 0, 28), Position = UDim2.fromOffset(44, 28),
-                 TextYAlignment = Enum.TextYAlignment.Top}, 12)
-            local paintSw = function() end
-            if c[4] then
-                local sw, p = switch(b, UDim2.new(1, -60, 0.5, -14), 2)
-                paintSw = function() p(c[4]()) end
-                sw.MouseButton1Click:Connect(function() c[3](); paintSw() end)
-            end
-            paintSw()
-            b.MouseEnter:Connect(function() b.BackgroundColor3 = C.hover end)
-            b.MouseLeave:Connect(function() b.BackgroundColor3 = C.panel end)
-            b.MouseButton1Click:Connect(function() task.spawn(function() c[3](); paintSw() end) end)
-        end
-    end
-
-    draw = function(q)
-        if mode == "tools" and q ~= "" then              -- searched from the tools page
-            mode = current and "game" or "games"
-            for n2, x in pairs(tabs) do paintTab(x, n2 == mode) end
-        end
-        if mode == "tools" then showTools() elseif mode == "games" then showGames(q) elseif mode == "fav" then showFavs(q) else showScripts(q) end
-    end
-    local tabN = 0
-    local function tab(name, str, w)
-        tabN += 1
-        local b = button(str, {Size = BAR and UDim2.new(1, 0, 0, 34) or UDim2.fromOffset(w, 34), TextSize = 13, LayoutOrder = tabN,
-                              TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = BAR and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center})
-        if BAR then pad(0, 8, 0, 12).Parent = b end
-        if name == "tools" and not BAR then                   -- no room beside the other four: at the bottom, next to Settings
-            b.Size, b.Position, b.TextSize = UDim2.fromOffset(110, PHONE and 32 or 24), UDim2.new(1, -228, 0, 1), 12
-        end
-        if PORT and name ~= "tools" then              -- two rows of two
-            b.Size = UDim2.new(0.5, -4, 0, 34)
-            b.Position = UDim2.new(0.5 * ((tabN - 1) % 2), 4 * ((tabN - 1) % 2), 0, 39 * ((tabN - 1) // 2))
-        end
-        b.Parent = name == "tools" and not BAR and foot or top
-        tabs[name] = b
-        b.MouseButton1Click:Connect(function()
-            box.Text = ""
-            mode, on = name, {}
-            for n2, x in pairs(tabs) do paintTab(x, n2 == name) end
-            if name == "universal" then current = UNIVERSAL
-            elseif name == "game" then current = current ~= UNIVERSAL and current or picked or HERE end
-            task.spawn(draw, "")
-        end)
-    end
-    local here = current ~= UNIVERSAL and current or nil
-    tab("game", here and tostring(here.n):sub(1, 22) or t("this_game"), 180)
-    tab("games", t("all_games") .. "  " .. commas(#INDEX.games), 158)
-    tab("universal", t("universal"), 112)
-    tab("fav", "★ " .. t("favs"), 114)
-    tab("tools", t("tools"), 110)
-    if not here and mode == "game" then mode = "games" end
-    for n2, x in pairs(tabs) do paintTab(x, n2 == mode) end
-    task.spawn(draw, "")
-
-    local typed = 0
-    searchConn = box:GetPropertyChangedSignal("Text"):Connect(function()
-        typed += 1
-        local me = typed
-        task.delay(0.15, function()                 -- not for every single letter
-            if me == typed and list.Parent then draw(box.Text) end
-        end)
-    end)
-    task.spawn(function()
-        while foot.Parent do
-            task.wait(60)
-            keyLeft = math.max(0, keyLeft - 60)
-            if foot.Parent then footer() end
-        end
-    end)
 end
 
----------------------------------------------------------------- start
-loading(t("checking_key"))
-local saved = fread("key.txt")
-local ok, left = false, 0
-if saved then ok, left = checkKey(saved) end
-if not KEEP then                                 -- a change of style is not a new start
-    track("start", HERE and HERE.s or "", ok and 1 or 0)
-    if CAME_BACK then track("reopen", HERE and HERE.s or "") end
-    if not HERE then track("place", "", 0, game.PlaceId .. " " .. GAMEID .. " " .. placeName) end
-    if LIFE then track("life", HERE and HERE.s or "", 2) end
-end
-if CAME_BACK then showWindow(false) end          -- back after a server switch: only the small round button
-if ok then
-    opened = true
-    keyLeft = left
-    showMain()
-    if not CAME_BACK and not KEEP then notify(t("welcome_back", HERE and t("detected", HERE.n) or t("pick_your_game")), C.ok) end
-else
-    local why = left
-    keyScreen()
-    if KEEP and KEEP.waiting then startWaiting() end
-    if why == "device" or why == "stopped" then
-        notify(keyProblem(why), C.bad, 6)
-    else
-        -- the 2 days are over: say that it is free again, or it looks like a trial (owner, 2026-12-22)
-        if saved and #saved == 4 and why == "none" and not KEEP then notify(t("expired"), C.a2, 8) end
-        -- the page gave a key, but Roblox was closed before the hub saw it (phones do that): open right away
-        task.spawn(function()
-            local yes, secs = readyKey()
-            if yes then openHub(secs, 1) end
-        end)
+---------------------------------------------------------------- tab + gambar ulang
+local function draw()
+    local q = search.Text
+    local m = state.mode
+    local searchable = m == "game" or m == "games" or m == "universal" or m == "fav"
+    search.Visible, keyBtn.Visible, sortBtn.Visible = searchable, searchable, searchable and (m ~= "games")
+    keyBtn.BackgroundColor3 = state.noKey and ACC[accent] or C.panel2
+    sortBtn.Text = state.sort == "az" and t("sort_az") or t("sort_best")
+    for name, b in pairs(tabs) do
+        if type(b) == "userdata" then
+            b.BackgroundColor3 = name == m and ACC[accent] or C.side
+            b.TextColor3 = name == m and C.white or C.muted
+        end
     end
+    if tabs.game then
+        local g = state.current ~= UNIVERSAL and state.current or HERE
+        tabs.game.Text = g and tostring(g.n):sub(1, 16) or t("this")
+    end
+    if m == "tools" then showTools()
+    elseif m == "settings" then showSettings()
+    elseif m == "games" then task.spawn(showGames, q)
+    elseif m == "fav" then task.spawn(showFavs, q)
+    elseif m == "universal" then task.spawn(showScripts, UNIVERSAL, q)
+    else task.spawn(showScripts, state.current ~= UNIVERSAL and state.current or HERE, q) end
+end
+tabs.refresh = draw
+
+local tabN = 0
+local function addTab(name, text)
+    tabN += 1
+    local b = new("TextButton", {Parent = side, Size = UDim2.new(1, 0, 0, 34), Text = text, Font = BOLD, TextSize = 13, TextColor3 = C.muted,
+                                 BackgroundColor3 = C.side, AutoButtonColor = false, LayoutOrder = tabN, TextTruncate = Enum.TextTruncate.AtEnd,
+                                 TextXAlignment = Enum.TextXAlignment.Left}, {corner(8), pad(0, 8, 0, 12)})
+    tabs[name] = b
+    b.MouseButton1Click:Connect(function()
+        state.mode = name
+        if name == "game" then state.current = state.current ~= UNIVERSAL and state.current or HERE end
+        search.Text = ""
+        draw()
+    end)
+end
+addTab("game", t("this"))
+addTab("games", t("games"))
+addTab("universal", t("universal"))
+addTab("fav", "★ " .. t("favs"))
+addTab("tools", t("tools"))
+addTab("settings", t("settings"))
+
+local typed = 0
+bind(search:GetPropertyChangedSignal("Text"), function()
+    typed += 1
+    local me = typed
+    task.delay(0.15, function() if me == typed and gui.Parent then draw() end end)
+end)
+keyBtn.MouseButton1Click:Connect(function() state.noKey = not state.noKey; draw() end)
+sortBtn.MouseButton1Click:Connect(function() state.sort = state.sort == "best" and "az" or "best"; draw() end)
+
+if not HERE then state.mode = "games" end
+draw()
 end
