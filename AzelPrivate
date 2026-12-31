@@ -1,5 +1,6 @@
 do
 -- Fly + panel UI, versi CFrame (Luau, client-side)
+-- Gerak mengikuti arah kamera termasuk pitch, dihaluskan, jalan di render step sebelum kamera.
 -- Jalankan lewat executor atau LocalScript.
 
 local Players = game:GetService("Players")
@@ -18,7 +19,9 @@ local CONFIG = {
 	UpKey = Enum.KeyCode.Space,
 	DownKey = Enum.KeyCode.LeftControl,
 	MaxConsecutiveErrors = 10,
-	MaxDt = 0.1,   -- detik, batas langkah waktu supaya lonjakan frame tidak melempar karakter
+	MaxDt = 0.1,       -- detik, batas langkah waktu supaya lonjakan frame tidak melempar karakter
+	Acceleration = 12, -- makin besar makin responsif, makin kecil makin licin (belum dikalibrasi)
+	TurnRate = 14,     -- kecepatan karakter berputar menghadap arah kamera (belum dikalibrasi)
 }
 
 local env = (getgenv and getgenv()) or _G
@@ -47,6 +50,7 @@ local state = {
 	root = nil,
 	hum = nil,
 	savedPlatformStand = nil,
+	vel = Vector3.zero,
 	consecutiveErrors = 0,
 	lastError = "",
 	status = "Fly mati",
@@ -77,37 +81,48 @@ local function teardown()
 		end)
 	end
 	state.hum, state.root, state.savedPlatformStand = nil, nil, nil
+	state.vel = Vector3.zero
 end
 
--- Mengembalikan (vektor gerak horizontal panjang maksimal 1, arah hadap datar atau nil)
+-- Mengembalikan (vektor gerak 3D panjang maksimal 1, arah hadap datar atau nil)
+-- W/S dan A/D mengikuti kamera lengkap dengan pitch. Thumbstick (MoveDirection) dipakai
+-- sebagai cadangan bila tidak ada tombol ditekan; komponen majunya dipetakan ke arah pandang 3D.
 local function getMoveVector(hum, camera)
 	local cf = camera.CFrame
-	local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
-	if look.Magnitude < 1e-3 then
-		look = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
+	local fullLook = cf.LookVector
+	local fullRight = cf.RightVector
+
+	local flat = Vector3.new(fullLook.X, 0, fullLook.Z)
+	if flat.Magnitude < 1e-3 then
+		flat = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
 	end
-	if look.Magnitude < 1e-3 then
-		look = nil
-	else
-		look = look.Unit
+	local look = nil
+	if flat.Magnitude >= 1e-3 then
+		look = flat.Unit
 	end
 
-	local dir = hum.MoveDirection
-	if dir.Magnitude > 0.01 then
-		return (dir.Magnitude > 1 and dir.Unit or dir), look
-	end
-	if not look or UserInputService:GetFocusedTextBox() then return Vector3.zero, look end
-
-	-- right = look x up, dihitung eksplisit supaya tidak bergantung pitch kamera
-	local right = look:Cross(Vector3.yAxis)
+	if UserInputService:GetFocusedTextBox() then return Vector3.zero, look end
 
 	local v = Vector3.zero
-	if UserInputService:IsKeyDown(Enum.KeyCode.W) then v += look end
-	if UserInputService:IsKeyDown(Enum.KeyCode.S) then v -= look end
-	if UserInputService:IsKeyDown(Enum.KeyCode.D) then v += right end
-	if UserInputService:IsKeyDown(Enum.KeyCode.A) then v -= right end
+	if UserInputService:IsKeyDown(Enum.KeyCode.W) then v += fullLook end
+	if UserInputService:IsKeyDown(Enum.KeyCode.S) then v -= fullLook end
+	if UserInputService:IsKeyDown(Enum.KeyCode.D) then v += fullRight end
+	if UserInputService:IsKeyDown(Enum.KeyCode.A) then v -= fullRight end
+
+	if v.Magnitude < 0.01 and look then
+		local dir = hum.MoveDirection
+		if dir.Magnitude > 0.01 then
+			local flatRight = look:Cross(Vector3.yAxis)
+			v = fullLook * dir:Dot(look) + fullRight * dir:Dot(flatRight)
+		end
+	end
+
 	if v.Magnitude > 1 then v = v.Unit end
 	return v, look
+end
+
+local function smoothAlpha(rate, dt)
+	return 1 - math.exp(-rate * dt)
 end
 
 local function reconcile(dt)
@@ -140,24 +155,42 @@ local function reconcile(dt)
 	if not hum.PlatformStand then hum.PlatformStand = true end
 	if hum.Sit then hum.Sit = false end
 
+	dt = math.min(dt, CONFIG.MaxDt)
+
 	local typing = UserInputService:GetFocusedTextBox() ~= nil
 	local vertical = 0
 	if state.holdUp or (not typing and UserInputService:IsKeyDown(CONFIG.UpKey)) then vertical += 1 end
 	if state.holdDown or (not typing and UserInputService:IsKeyDown(CONFIG.DownKey)) then vertical -= 1 end
 
 	local move, flatLook = getMoveVector(hum, camera)
-	local velocity = move * state.speed + Vector3.new(0, vertical * state.speed, 0)
-	local step = velocity * math.min(dt, CONFIG.MaxDt)
-	local pos = root.Position + step
+	local target = move * state.speed + Vector3.new(0, vertical * state.speed, 0)
+	if target.Magnitude > state.speed then target = target.Unit * state.speed end
+
+	-- Percepatan eksponensial, tidak bergantung pada frame rate
+	state.vel = state.vel:Lerp(target, smoothAlpha(CONFIG.Acceleration, dt))
+	if target.Magnitude == 0 and state.vel.Magnitude < 0.05 then
+		state.vel = Vector3.zero
+	end
+
+	local pos = root.Position + state.vel * dt
+	local rootCF = root.CFrame
+	local newCF
+	if flatLook then
+		local aim = flatLook
+		local cur = Vector3.new(rootCF.LookVector.X, 0, rootCF.LookVector.Z)
+		if cur.Magnitude > 1e-3 then
+			local blended = cur.Unit:Lerp(flatLook, smoothAlpha(CONFIG.TurnRate, dt))
+			if blended.Magnitude > 1e-3 then aim = blended.Unit end
+		end
+		newCF = CFrame.lookAt(pos, pos + aim)
+	else
+		newCF = CFrame.new(pos) * (rootCF - rootCF.Position)
+	end
 
 	-- Nolkan fisika tiap frame supaya gravitasi dan momentum tidak menumpuk, lalu geser lewat CFrame
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
-	if flatLook then
-		root.CFrame = CFrame.lookAt(pos, pos + flatLook)
-	else
-		root.CFrame = CFrame.new(pos) * (root.CFrame - root.CFrame.Position)
-	end
+	root.CFrame = newCF
 
 	state.status = "Aktif"
 end
@@ -181,7 +214,10 @@ local function onStep(dt)
 	end
 end
 
-track(RunService.Heartbeat:Connect(onStep))
+-- Render step tepat sebelum kamera, supaya kamera memakai posisi karakter frame ini
+local stepName = "FlyPanelStep_" .. HttpService:GenerateGUID(false)
+RunService:BindToRenderStep(stepName, Enum.RenderPriority.Camera.Value - 1, onStep)
+track({ Disconnect = function() RunService:UnbindFromRenderStep(stepName) end })
 
 -- ============ UI ============
 
@@ -444,6 +480,6 @@ env.__FlyPanelCleanup = function()
 	env.__FlyPanelCleanup = nil
 end
 
-	buildUI()
-	updateUI()
+buildUI()
+updateUI()
 end
