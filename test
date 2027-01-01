@@ -1,0 +1,149 @@
+-- auto skill check // roblox executor, gui + toggle
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VIM = game:GetService("VirtualInputManager")
+local UIS = game:GetService("UserInputService")
+
+local LP = Players.LocalPlayer
+
+local CFG = {
+    Enabled = false,
+    Key = Enum.KeyCode.Space,
+    ZoneArc = 12,              -- FILL: lebar zona sukses dalam derajat
+    ZoneTolerance = 4,         -- derajat dipotong tiap sisi zona
+    ReactMin = 0.02,           -- detik
+    ReactMax = 0.07,
+    Cooldown = 0.6,            -- detik antar press
+    CheckName = "SkillCheck",  -- FILL: nama frame skill check
+    NeedleName = "Needle",     -- FILL: nama frame jarum
+    ZoneName = "Zone",         -- FILL: nama frame zona
+}
+
+local lastPress = 0
+local pending = false
+
+local function findCheck()
+    local gui = LP:FindFirstChildOfClass("PlayerGui")
+    if not gui then return nil end
+    for _, v in ipairs(gui:GetDescendants()) do
+        if v.Name == CFG.CheckName and v:IsA("GuiObject") and v.Visible then
+            return v
+        end
+    end
+end
+
+local function angleDiff(a, b)
+    local d = (a - b) % 360
+    if d > 180 then d = d - 360 end
+    return math.abs(d)
+end
+
+local function press()
+    pending = true
+    local delay = CFG.ReactMin + math.random() * (CFG.ReactMax - CFG.ReactMin)
+    task.delay(delay, function()
+        if CFG.Enabled then
+            VIM:SendKeyEvent(true, CFG.Key, false, game)
+            task.wait()
+            VIM:SendKeyEvent(false, CFG.Key, false, game)
+        end
+        lastPress = os.clock()
+        pending = false
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    if not CFG.Enabled or pending then return end
+    if os.clock() - lastPress < CFG.Cooldown then return end
+
+    local check = findCheck()
+    if not check then return end
+
+    local needle = check:FindFirstChild(CFG.NeedleName, true)
+    local zone = check:FindFirstChild(CFG.ZoneName, true)
+    if not (needle and zone) then return end
+
+    local half = CFG.ZoneArc / 2 - CFG.ZoneTolerance
+    if half <= 0 then return end
+
+    if angleDiff(needle.Rotation, zone.Rotation) <= half then
+        press()
+    end
+end)
+
+-- ===== gui =====
+local parent = (gethui and gethui()) or LP:WaitForChild("PlayerGui")
+
+local sg = Instance.new("ScreenGui")
+sg.Name = "AutoSkillCheck"
+sg.ResetOnSpawn = false
+sg.Parent = parent
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(200, 90)
+main.Position = UDim2.fromOffset(60, 200)
+main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+main.BorderSizePixel = 0
+main.Parent = sg
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 28)
+title.BackgroundTransparency = 1
+title.Text = "auto skill check"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Parent = main
+
+local toggle = Instance.new("TextButton")
+toggle.Size = UDim2.new(0, 180, 0, 34)
+toggle.Position = UDim2.new(0, 10, 0, 40)
+toggle.BorderSizePixel = 0
+toggle.Font = Enum.Font.GothamSemibold
+toggle.TextSize = 14
+toggle.TextColor3 = Color3.new(1, 1, 1)
+toggle.Parent = main
+Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 6)
+
+local function refresh()
+    toggle.Text = CFG.Enabled and "ON" or "OFF"
+    toggle.BackgroundColor3 = CFG.Enabled and Color3.fromRGB(60, 170, 90) or Color3.fromRGB(170, 60, 60)
+end
+refresh()
+
+toggle.MouseButton1Click:Connect(function()
+    CFG.Enabled = not CFG.Enabled
+    refresh()
+end)
+
+-- drag
+local dragging, dragStart, startPos
+title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local d = input.Position - dragStart
+        main.Position = UDim2.fromOffset(startPos.X.Offset + d.X, startPos.Y.Offset + d.Y)
+    end
+end)
+
+-- hotkeys: Insert = hide gui, F6 = toggle
+UIS.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.Insert then
+        main.Visible = not main.Visible
+    elseif input.KeyCode == Enum.KeyCode.F6 then
+        CFG.Enabled = not CFG.Enabled
+        refresh()
+    end
+end)
