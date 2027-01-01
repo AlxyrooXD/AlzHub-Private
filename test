@@ -1,35 +1,55 @@
--- auto skill check // roblox executor, gui + toggle
+-- auto skill check v3 // roblox executor, deteksi zona putih + needle tanpa nama frame
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local VIM = game:GetService("VirtualInputManager")
 local UIS = game:GetService("UserInputService")
 
 local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
 
 local CFG = {
     Enabled = false,
     Key = Enum.KeyCode.Space,
-    ZoneArc = 12,              -- FILL: lebar zona sukses dalam derajat
-    ZoneTolerance = 4,         -- derajat dipotong tiap sisi zona
-    ReactMin = 0.02,           -- detik
-    ReactMax = 0.07,
-    Cooldown = 0.6,            -- detik antar press
-    CheckName = "SkillCheck",  -- FILL: nama frame skill check
-    NeedleName = "Needle",     -- FILL: nama frame jarum
-    ZoneName = "Zone",         -- FILL: nama frame zona
+    Shape = "auto",          -- "auto" | "linear" | "circle"
+    WhiteMin = 0.85,         -- kecerahan minimal zona (0-1)
+    ZoneMaxScreen = 0.6,     -- zona lebih lebar dari 60% layar = background, bukan bar
+    ZoneMinPx = 6,
+    NeedleThinPx = 5,        -- tebal needle maksimal (px)
+    TolerancePct = 0.15,     -- margin tiap sisi, fraksi setengah zona
+    ReactMin = 0.02,
+    ReactMax = 0.06,
+    ScanEvery = 0.15,        -- detik antar scan ulang
+    Cooldown = 0.35,
 }
 
-local lastPress = 0
-local pending = false
+local S = {
+    zone = nil, needle = nil, container = nil, shape = "linear",
+    busy = false, lastPress = 0, lastScan = 0, fired = nil, status = "off",
+}
 
-local function findCheck()
-    local gui = LP:FindFirstChildOfClass("PlayerGui")
-    if not gui then return nil end
-    for _, v in ipairs(gui:GetDescendants()) do
-        if v.Name == CFG.CheckName and v:IsA("GuiObject") and v.Visible then
-            return v
-        end
+local function isShown(o)
+    local c = o
+    while c and c ~= PG do
+        if c:IsA("GuiObject") and not c.Visible then return false end
+        if c:IsA("LayerCollector") and not c.Enabled then return false end
+        c = c.Parent
     end
+    return c == PG
+end
+
+local function isWhite(o)
+    local c = o.BackgroundColor3
+    return (c.R + c.G + c.B) / 3 >= CFG.WhiteMin and o.BackgroundTransparency < 0.5
+end
+
+local function isThin(o, ref)
+    local s = o.AbsoluteSize
+    return math.min(s.X, s.Y) <= math.max(CFG.NeedleThinPx, ref * 0.06)
+end
+
+local function center(o)
+    local p, s = o.AbsolutePosition, o.AbsoluteSize
+    return p.X + s.X / 2, p.Y + s.Y / 2
 end
 
 local function angleDiff(a, b)
@@ -38,41 +58,115 @@ local function angleDiff(a, b)
     return math.abs(d)
 end
 
-local function press()
-    pending = true
-    local delay = CFG.ReactMin + math.random() * (CFG.ReactMax - CFG.ReactMin)
-    task.delay(delay, function()
-        if CFG.Enabled then
+local function findPair()
+    local sv = workspace.CurrentCamera.ViewportSize
+    for _, z in ipairs(PG:GetDescendants()) do
+        if z:IsA("GuiObject") and isWhite(z) and isShown(z) then
+            local zs = z.AbsoluteSize
+            if zs.X >= CFG.ZoneMinPx and zs.X <= sv.X * CFG.ZoneMaxScreen and zs.Y > 0 then
+                local c = z.Parent
+                for _ = 1, 4 do
+                    if not c or c == PG then break end
+                    if c:IsA("GuiObject") and c.AbsoluteSize.X > 0 and c.AbsoluteSize.Y > 0 then
+                        local cs = c.AbsoluteSize
+                        local shape = CFG.Shape
+                        if shape == "auto" then
+                            local ratio = cs.X / cs.Y
+                            shape = (ratio > 0.8 and ratio < 1.25) and "circle" or "linear"
+                        end
+                        for _, n in ipairs(c:GetDescendants()) do
+                            if n ~= z and n:IsA("GuiObject") and not isWhite(n) and isShown(n)
+                                and isThin(n, math.min(cs.X, cs.Y)) then
+                                local ns = n.AbsoluteSize
+                                if math.max(ns.X, ns.Y) > 0 and math.max(ns.X, ns.Y) <= math.max(cs.X, cs.Y) then
+                                    return z, n, c, shape
+                                end
+                            end
+                        end
+                    end
+                    c = c.Parent
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function hit(z, n, c, shape)
+    local zs = z.AbsoluteSize
+    local zx, zy = center(z)
+    local nx, ny = center(n)
+    if shape == "circle" then
+        local cx, cy = center(c)
+        local r = math.sqrt((zx - cx) ^ 2 + (zy - cy) ^ 2)
+        if r <= 0 then return false end
+        local zAng = math.deg(math.atan2(zy - cy, zx - cx))
+        local nAng = math.deg(math.atan2(ny - cy, nx - cx))
+        local half = math.deg(math.atan((zs.X / 2) / r))
+        return angleDiff(nAng, zAng) <= half * (1 - CFG.TolerancePct)
+    end
+    local inner = zs.X / 2 * (1 - CFG.TolerancePct)
+    return math.abs(nx - zx) <= inner
+end
+
+local function press(z, n, c, shape)
+    S.busy = true
+    S.lastPress = os.clock()
+    task.spawn(function()
+        task.wait(CFG.ReactMin + math.random() * (CFG.ReactMax - CFG.ReactMin))
+        if CFG.Enabled and hit(z, n, c, shape) then
             VIM:SendKeyEvent(true, CFG.Key, false, game)
-            task.wait()
+            task.wait(0.03)
             VIM:SendKeyEvent(false, CFG.Key, false, game)
         end
-        lastPress = os.clock()
-        pending = false
+        S.busy = false
     end)
 end
 
-RunService.Heartbeat:Connect(function()
-    if not CFG.Enabled or pending then return end
-    if os.clock() - lastPress < CFG.Cooldown then return end
-
-    local check = findCheck()
-    if not check then return end
-
-    local needle = check:FindFirstChild(CFG.NeedleName, true)
-    local zone = check:FindFirstChild(CFG.ZoneName, true)
-    if not (needle and zone) then return end
-
-    local half = CFG.ZoneArc / 2 - CFG.ZoneTolerance
-    if half <= 0 then return end
-
-    if angleDiff(needle.Rotation, zone.Rotation) <= half then
-        press()
+local function dump()
+    print("---- dump ----")
+    print("enabled:", CFG.Enabled, "| shape cfg:", CFG.Shape)
+    local z, n, c, sh = findPair()
+    if z then
+        print("zone  :", z:GetFullName(), z.AbsolutePosition, z.AbsoluteSize)
+        print("needle:", n:GetFullName(), n.AbsolutePosition, n.AbsoluteSize)
+        print("cont  :", c:GetFullName(), c.AbsoluteSize)
+        print("shape :", sh, "| hit:", hit(z, n, c, sh))
+    else
+        print("pair: none")
     end
+    print("---- end ----")
+end
+
+RunService.Heartbeat:Connect(function()
+    if not CFG.Enabled then
+        S.status = "off"
+        return
+    end
+    local now = os.clock()
+    local invalid = not S.zone or not S.zone.Parent or not isShown(S.zone)
+        or not S.needle or not S.needle.Parent or not isShown(S.needle)
+    if invalid and now - S.lastScan >= CFG.ScanEvery then
+        S.lastScan = now
+        S.zone, S.needle, S.container, S.shape = findPair()
+    end
+    if not S.zone then
+        S.status = "cari bar putih..."
+        return
+    end
+    if not hit(S.zone, S.needle, S.container, S.shape) then
+        S.fired = nil
+        S.status = "tracking " .. S.shape
+        return
+    end
+    S.status = "in zone"
+    if S.busy or S.fired == S.zone or now - S.lastPress < CFG.Cooldown then return end
+    S.fired = S.zone
+    press(S.zone, S.needle, S.container, S.shape)
 end)
 
 -- ===== gui =====
-local parent = (gethui and gethui()) or LP:WaitForChild("PlayerGui")
+local parent = (gethui and gethui()) or PG
 
 local sg = Instance.new("ScreenGui")
 sg.Name = "AutoSkillCheck"
@@ -80,7 +174,7 @@ sg.ResetOnSpawn = false
 sg.Parent = parent
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(200, 90)
+main.Size = UDim2.fromOffset(200, 120)
 main.Position = UDim2.fromOffset(60, 200)
 main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 main.BorderSizePixel = 0
@@ -97,8 +191,8 @@ title.TextSize = 14
 title.Parent = main
 
 local toggle = Instance.new("TextButton")
-toggle.Size = UDim2.new(0, 180, 0, 34)
-toggle.Position = UDim2.new(0, 10, 0, 40)
+toggle.Size = UDim2.new(0, 180, 0, 32)
+toggle.Position = UDim2.new(0, 10, 0, 30)
 toggle.BorderSizePixel = 0
 toggle.Font = Enum.Font.GothamSemibold
 toggle.TextSize = 14
@@ -106,14 +200,55 @@ toggle.TextColor3 = Color3.new(1, 1, 1)
 toggle.Parent = main
 Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 6)
 
+local shapeBtn = Instance.new("TextButton")
+shapeBtn.Size = UDim2.new(0, 180, 0, 22)
+shapeBtn.Position = UDim2.new(0, 10, 0, 68)
+shapeBtn.BorderSizePixel = 0
+shapeBtn.Font = Enum.Font.Gotham
+shapeBtn.TextSize = 12
+shapeBtn.TextColor3 = Color3.new(1, 1, 1)
+shapeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 75)
+shapeBtn.Parent = main
+Instance.new("UICorner", shapeBtn).CornerRadius = UDim.new(0, 6)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -20, 0, 16)
+statusLbl.Position = UDim2.new(0, 10, 0, 96)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 11
+statusLbl.TextColor3 = Color3.fromRGB(170, 170, 180)
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Text = "off"
+statusLbl.Parent = main
+
 local function refresh()
     toggle.Text = CFG.Enabled and "ON" or "OFF"
     toggle.BackgroundColor3 = CFG.Enabled and Color3.fromRGB(60, 170, 90) or Color3.fromRGB(170, 60, 60)
+    shapeBtn.Text = "shape: " .. CFG.Shape
 end
 refresh()
 
+task.spawn(function()
+    while true do
+        if statusLbl.Text ~= S.status then statusLbl.Text = S.status end
+        task.wait(0.1)
+    end
+end)
+
 toggle.MouseButton1Click:Connect(function()
     CFG.Enabled = not CFG.Enabled
+    refresh()
+end)
+
+local shapes = { "auto", "linear", "circle" }
+shapeBtn.MouseButton1Click:Connect(function()
+    local idx = 1
+    for i, v in ipairs(shapes) do
+        if v == CFG.Shape then idx = i end
+    end
+    CFG.Shape = shapes[idx % #shapes + 1]
+    S.zone = nil
     refresh()
 end)
 
@@ -124,12 +259,11 @@ title.InputBegan:Connect(function(input)
         dragging = true
         dragStart = input.Position
         startPos = main.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then dragging = false end
-        end)
     end
 end)
-
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+end)
 UIS.InputChanged:Connect(function(input)
     if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
         local d = input.Position - dragStart
@@ -137,7 +271,7 @@ UIS.InputChanged:Connect(function(input)
     end
 end)
 
--- hotkeys: Insert = hide gui, F6 = toggle
+-- hotkeys: Insert = hide gui, F6 = toggle, F7 = dump (F9 buat console)
 UIS.InputBegan:Connect(function(input, gpe)
     if gpe then return end
     if input.KeyCode == Enum.KeyCode.Insert then
@@ -145,5 +279,7 @@ UIS.InputBegan:Connect(function(input, gpe)
     elseif input.KeyCode == Enum.KeyCode.F6 then
         CFG.Enabled = not CFG.Enabled
         refresh()
+    elseif input.KeyCode == Enum.KeyCode.F7 then
+        dump()
     end
 end)
