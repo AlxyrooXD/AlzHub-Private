@@ -1,250 +1,106 @@
--- AlzHub Auto Skill Check (standalone, final) — Violence District
--- SkillCheckConfig masih kosong: isi dari hasil SkillCheck Finder.
+-- violence district auto skill check // client-side, executor
+-- ui names = asumsi, dump pakai dex / ui inspector kalau beda
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local LP = Players.LocalPlayer
 
-local lp = Players.LocalPlayer
-local pg = lp:WaitForChild("PlayerGui")
-
--- ===== KONFIG (nil = belum diketahui; sudut dalam derajat, searah jarum jam) =====
-local SkillCheckConfig = {
-	build = nil,          -- catat versi/tanggal game saat nilai diambil
-	find = nil,           -- function() -> handle | nil   (HARUS nil bila tidak ada skill check di layar)
-	needleDeg = nil,      -- function(handle) -> sudut jarum
-	zoneDeg = nil,        -- function(handle) -> sudutAwal, lebarZona
-	press = nil,          -- function(handle)  menekan skill check
-	instant = nil,        -- function(handle, sudutAwal, lebarZona)  hanya untuk mode Instant
-	inputLatency = nil,   -- detik, belum dikalibrasi (nil dianggap 0)
+local CFG = {
+    Enabled = true,
+    Key = Enum.KeyCode.Space,
+    Toggle = Enum.KeyCode.RightAlt,
+    Reaction = 0.018,        -- detik, delay sebelum tekan
+    Jitter = 0.012,          -- variasi acak biar ga kaku
+    Cooldown = 0.25,         -- minimal jeda antar tekan
+    ScanInterval = 0.25,     -- rescan GUI kalau cache mati
+    Pad = 2,                 -- toleransi pixel
+    FrameNames = { "skillcheck", "skill", "check" },
+    NeedleNames = { "needle", "pointer", "marker", "indicator" },
+    ZoneNames = { "success", "great", "zone", "good" },
 }
-local cfg = SkillCheckConfig
 
--- ===== Fungsi bantu input (hanya jalan di executor) =====
-local SkillPress = {}
-local vim
-pcall(function() vim = game:GetService("VirtualInputManager") end)
-
-function SkillPress.key(keyCode)
-	if not vim then error("VirtualInputManager tidak tersedia") end
-	vim:SendKeyEvent(true, keyCode, false, game)
-	vim:SendKeyEvent(false, keyCode, false, game)
-end
-function SkillPress.tap(x, y)
-	if not vim then error("VirtualInputManager tidak tersedia") end
-	vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
-	vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
-end
-function SkillPress.signal(btn)
-	if not firesignal then error("firesignal tidak tersedia") end
-	firesignal(btn.Activated)
-end
--- Contoh bentuk pengisian setelah data finder ada (JANGAN dipakai sebelum diverifikasi):
--- cfg.build = "tanggal/versi"
--- cfg.find = function() ... end
--- cfg.needleDeg = function(h) return h.Needle.Rotation end
--- cfg.zoneDeg = function(h) return startDeg, widthDeg end
--- cfg.press = function(h) SkillPress.key(Enum.KeyCode.Space) end
-
--- ===== Fungsi murni =====
-local MIN_OMEGA = 20 -- deg/s minimum agar dianggap bergerak (belum dikalibrasi)
-
-local function finite(x)
-	return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
-end
-local function shortestDelta(from, to)
-	return (to - from + 180) % 360 - 180
-end
-local function shouldPress(angle, omega, lead, zoneStart, zoneWidth, aim)
-	if not (finite(angle) and finite(omega) and finite(lead) and finite(zoneStart) and finite(zoneWidth) and finite(aim)) then
-		return false
-	end
-	if zoneWidth <= 0 or zoneWidth >= 360 then return false end
-	local speed = math.abs(omega)
-	if speed < MIN_OMEGA then return false end
-	aim = math.clamp(aim, 0, 1)
-	local dir = omega > 0 and 1 or -1
-	local ahead = dir * shortestDelta(angle, zoneStart + aim * zoneWidth)
-	return ahead <= speed * lead and ahead >= -zoneWidth * 0.5
+local function nameMatch(name, list)
+    local l = name:lower()
+    for _, v in ipairs(list) do
+        if l:find(v, 1, true) then return true end
+    end
+    return false
 end
 
--- ===== Status dan mode =====
-local MODES = {"Normal", "Legit", "Instant"}
-local modeIdx = 1
-local enabled = false -- awal: OFF
-local lastErr = nil
-
-local function missingFor(mode)
-	local need = (mode == "Instant") and {"find", "zoneDeg", "instant"} or {"find", "needleDeg", "zoneDeg", "press"}
-	local m = {}
-	for _, k in ipairs(need) do
-		if type(cfg[k]) ~= "function" then m[#m + 1] = k end
-	end
-	return m
+local function findCheck()
+    local gui = LP:FindFirstChildOfClass("PlayerGui")
+    if not gui then return nil end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("GuiObject") and d.Visible and nameMatch(d.Name, CFG.FrameNames) then
+            local needle, zone
+            for _, c in ipairs(d:GetDescendants()) do
+                if c:IsA("GuiObject") and c.Visible then
+                    if not needle and nameMatch(c.Name, CFG.NeedleNames) then
+                        needle = c
+                    elseif not zone and nameMatch(c.Name, CFG.ZoneNames) then
+                        zone = c
+                    end
+                end
+            end
+            if needle and zone then return needle, zone end
+        end
+    end
+    return nil
 end
 
-local function call(fn, ...)
-	local ok, a, b = pcall(fn, ...)
-	if ok then return true, a, b end
-	lastErr = tostring(a)
-	return false
+local cacheN, cacheZ, cacheT = nil, nil, 0
+local function getCheck()
+    if cacheN and cacheZ and cacheN.Parent and cacheZ.Parent
+        and cacheN.Visible and cacheZ.Visible then
+        return cacheN, cacheZ
+    end
+    if tick() - cacheT < CFG.ScanInterval then return nil end
+    cacheT = tick()
+    cacheN, cacheZ = findCheck()
+    return cacheN, cacheZ
 end
 
--- ===== UI =====
-local function mk(class, props, parent)
-	local o = Instance.new(class)
-	for k, v in pairs(props) do o[k] = v end
-	o.Parent = parent
-	return o
+-- center of needle inside zone box
+-- // zona rotasi: bounding box, akurat kalau zona ga di-rotate
+local function inZone(needle, zone, pad)
+    local np, ns = needle.AbsolutePosition, needle.AbsoluteSize
+    local zp, zs = zone.AbsolutePosition, zone.AbsoluteSize
+    local cx = np.X + ns.X / 2
+    local cy = np.Y + ns.Y / 2
+    return cx >= zp.X - pad and cx <= zp.X + zs.X + pad
+       and cy >= zp.Y - pad and cy <= zp.Y + zs.Y + pad
 end
 
-local ui = mk("ScreenGui", {Name = "AlzSkillCheck", ResetOnSpawn = false, DisplayOrder = 999}, pg)
-local box = mk("Frame", {
-	Position = UDim2.fromOffset(12, 70), Size = UDim2.fromOffset(250, 126),
-	BackgroundColor3 = Color3.fromRGB(20, 20, 20),
-}, ui)
-mk("UICorner", {CornerRadius = UDim.new(0, 8)}, box)
-mk("TextLabel", {
-	BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -60, 0, 22),
-	Text = "Auto Skill Check", TextColor3 = Color3.new(1, 1, 1), TextSize = 14,
-	Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left,
-}, box)
-local closeBtn = mk("TextButton", {
-	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 4), Size = UDim2.fromOffset(44, 22),
-	BackgroundColor3 = Color3.fromRGB(60, 60, 60), Text = "Tutup", TextColor3 = Color3.new(1, 1, 1),
-	TextSize = 12, Font = Enum.Font.GothamBold,
-}, box)
-mk("UICorner", {CornerRadius = UDim.new(0, 6)}, closeBtn)
+local busy = false
+local lastPress = 0
 
-local switchLbl = mk("TextLabel", {
-	BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 32), Size = UDim2.new(1, -70, 0, 24),
-	Text = "", TextColor3 = Color3.new(1, 1, 1), TextSize = 13,
-	Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left,
-}, box)
-local switchBtn = mk("TextButton", {
-	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 32), Size = UDim2.fromOffset(44, 24),
-	Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(70, 70, 70),
-}, box)
-mk("UICorner", {CornerRadius = UDim.new(1, 0)}, switchBtn)
-local knob = mk("Frame", {
-	Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(18, 18),
-	BackgroundColor3 = Color3.new(1, 1, 1),
-}, switchBtn)
-mk("UICorner", {CornerRadius = UDim.new(1, 0)}, knob)
-
-local function refreshSwitch()
-	switchBtn.BackgroundColor3 = enabled and Color3.fromRGB(60, 180, 90) or Color3.fromRGB(70, 70, 70)
-	knob.Position = UDim2.fromOffset(enabled and 23 or 3, 3)
-	switchLbl.Text = enabled and "Auto Skill Check: ON" or "Auto Skill Check: OFF"
-end
-refreshSwitch()
-
-local modeBtn = mk("TextButton", {
-	Position = UDim2.fromOffset(10, 62), Size = UDim2.new(1, -20, 0, 28),
-	BackgroundColor3 = Color3.fromRGB(45, 45, 45), Text = "Mode: " .. MODES[modeIdx],
-	TextColor3 = Color3.new(1, 1, 1), TextSize = 13, Font = Enum.Font.GothamMedium,
-}, box)
-mk("UICorner", {CornerRadius = UDim.new(0, 6)}, modeBtn)
-local statusLbl = mk("TextLabel", {
-	BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 94), Size = UDim2.new(1, -20, 0, 28),
-	Text = "", TextColor3 = Color3.fromRGB(200, 200, 200), TextSize = 11, TextWrapped = true,
-	Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-}, box)
-
-local function setStatus(s)
-	if statusLbl.Text ~= s then statusLbl.Text = s end
+local function press()
+    task.wait(math.max(0, CFG.Reaction + (math.random() - 0.5) * CFG.Jitter))
+    VIM:SendKeyEvent(true, CFG.Key, false, game)
+    task.wait(0.03)
+    VIM:SendKeyEvent(false, CFG.Key, false, game)
 end
 
--- ===== Mesin =====
-local st
-local function reset()
-	st = {handle = nil, last = nil, omega = 0, n = 0, pressed = false, aim = 0.5}
-end
-reset()
-
-local function step(dt)
-	if not enabled then reset(); setStatus("Mati."); return end
-	local mode = MODES[modeIdx]
-
-	local missing = missingFor(mode)
-	if #missing > 0 then
-		reset()
-		setStatus("Belum lengkap, config kosong: " .. table.concat(missing, ", "))
-		return
-	end
-
-	local ok, handle = call(cfg.find)
-	if not ok then reset(); setStatus("Error find: " .. tostring(lastErr)); return end
-	if not handle then reset(); setStatus("Menunggu skill check..."); return end
-
-	if handle ~= st.handle then
-		reset()
-		st.handle = handle
-		st.aim = (mode == "Legit") and (0.3 + math.random() * 0.4) or 0.5
-	end
-	if st.pressed then setStatus("Sudah ditekan."); return end
-
-	local okZ, zs, zw = call(cfg.zoneDeg, handle)
-	if not okZ or not (finite(zs) and finite(zw)) or zw <= 0 or zw >= 360 then
-		setStatus("Zona tidak valid: " .. tostring(lastErr))
-		return
-	end
-
-	if mode == "Instant" then
-		if call(cfg.instant, handle, zs, zw) then
-			st.pressed = true
-			setStatus("Instant dikirim.")
-		else
-			setStatus("Error instant: " .. tostring(lastErr))
-		end
-		return
-	end
-
-	local okN, ang = call(cfg.needleDeg, handle)
-	if not okN or not finite(ang) then setStatus("Sudut jarum tidak valid: " .. tostring(lastErr)); return end
-
-	if st.last and dt > 0 and dt < 0.25 then
-		local inst = shortestDelta(st.last, ang) / dt
-		st.omega = (st.n == 0) and inst or (st.omega * 0.6 + inst * 0.4)
-		st.n += 1
-	end
-	st.last = ang
-
-	local lead = (finite(cfg.inputLatency) and cfg.inputLatency or 0) + dt
-	if st.n >= 3 and shouldPress(ang, st.omega, lead, zs, zw, st.aim) then
-		if call(cfg.press, handle) then
-			st.pressed = true
-			setStatus(string.format("Ditekan pada %.0f deg (%s).", ang, mode))
-		else
-			setStatus("Error press: " .. tostring(lastErr))
-		end
-	else
-		setStatus(string.format("Melacak jarum... %.0f deg/s", st.omega))
-	end
-end
-
--- ===== Koneksi dan pembersihan =====
-local conns = {}
-conns[#conns + 1] = RunService.RenderStepped:Connect(step)
-conns[#conns + 1] = switchBtn.Activated:Connect(function()
-	enabled = not enabled
-	lastErr = nil
-	reset()
-	refreshSwitch()
-end)
-conns[#conns + 1] = modeBtn.Activated:Connect(function()
-	modeIdx = modeIdx % #MODES + 1
-	modeBtn.Text = "Mode: " .. MODES[modeIdx]
-	lastErr = nil
-	reset()
+RunService.Heartbeat:Connect(function()
+    if not CFG.Enabled or busy then return end
+    local needle, zone = getCheck()
+    if not needle then return end
+    if tick() - lastPress < CFG.Cooldown then return end
+    if inZone(needle, zone, CFG.Pad) then
+        busy = true
+        lastPress = tick()
+        task.spawn(function()
+            press()
+            busy = false
+        end)
+    end
 end)
 
-local function cleanup()
-	for _, c in ipairs(conns) do c:Disconnect() end
-	conns = {}
-	if ui.Parent then ui:Destroy() end
-end
-conns[#conns + 1] = closeBtn.Activated:Connect(cleanup)
-conns[#conns + 1] = ui.Destroying:Connect(function()
-	for _, c in ipairs(conns) do c:Disconnect() end
-	conns = {}
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == CFG.Toggle then
+        CFG.Enabled = not CFG.Enabled
+    end
 end)
