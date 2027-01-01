@@ -1,154 +1,299 @@
--- AutoSkillCheck.lua
--- Executor-side LocalScript. Belum dijalankan/dites di game (tidak bisa dari sini).
+-- AutoSkillCheck.lua (Violence District) - final
+-- Belum dijalankan/dites di game (tidak bisa dari sini).
+do
+    local Players = game:GetService("Players")
+    local RunService = game:GetService("RunService")
+    local UIS = game:GetService("UserInputService")
+    local VIM = game:GetService("VirtualInputManager")
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local VIM = game:GetService("VirtualInputManager")
+    local LocalPlayer = Players.LocalPlayer
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    -- ====================== CONFIG ======================
+    -- nil = belum diketahui. Isi dari log mode "discover".
+    local CONFIG = {
+        Mode = "discover",      -- "discover" atau "auto"
 
--- ====================== CONFIG ======================
--- nil = belum diketahui. Isi dari output mode "discover".
-local CONFIG = {
-    Mode = "discover", -- "discover" atau "auto"
+        NeedleName = nil,       -- nama objek jarum (string) dari log
+        ZoneName = nil,         -- nama objek zona putih (string) dari log
+        NeedleFinder = nil,     -- opsional: function(playerGui) -> objek (menimpa NeedleName)
+        ZoneFinder = nil,       -- opsional: function(playerGui) -> objek (menimpa ZoneName)
 
-    -- function(playerGui) -> GuiObject | UIGradient | nil
-    -- Contoh setelah discover: function(pg) return pg:FindFirstChild("SkillCheck", true) and pg:FindFirstChild("Needle", true) end
-    NeedleFinder = nil,
-    ZoneFinder = nil,
+        ZoneCenterOffset = nil, -- derajat: pusat zona = Rotation zona + offset ini
+        ZoneHalfWidth = nil,    -- setengah lebar zona putih, derajat
+        HitMargin = 0.35,       -- belum dikalibrasi
+        InputLatency = 0.04,    -- detik, belum dikalibrasi
 
-    -- Sudut pusat zona = ZoneObject.Rotation + ZoneCenterOffset (derajat).
-    -- Offset dan lebar zona tergantung gambar aslinya: ukur dari hasil discover.
-    ZoneCenterOffset = nil,
-    ZoneHalfWidth = nil,      -- setengah lebar zona putih dalam derajat
-    HitMargin = 0.35,         -- tekan saat jarum ada dalam 35% lebar dari pusat zona (belum dikalibrasi)
-    InputLatency = 0.04,      -- detik, prediksi kompensasi delay input (belum dikalibrasi)
+        HitMethod = "Key",      -- "Key", "Click", atau "Remote"
+        HitKey = Enum.KeyCode.Space, -- belum dikonfirmasi tombol game
+        ClickPosition = nil,    -- Vector2; nil = tengah layar
+        RemoteHit = nil,        -- function() ... end (isi dari hasil remote spy)
 
-    -- Input: "Key", "Click", atau "Remote"
-    HitMethod = "Key",
-    HitKey = Enum.KeyCode.Space, -- belum dikonfirmasi tombol yang dipakai game
-    ClickPosition = nil,         -- Vector2 layar untuk "Click"; nil = tengah layar
-    RemoteHit = nil,             -- function() ... end untuk "Remote" (nama remote belum diketahui)
+        Cooldown = 0.6,
+    }
+    -- ====================================================
 
-    Cooldown = 0.6,
-}
--- ====================================================
-
-local genv = (getgenv and getgenv()) or _G
-genv.SkillCheckEnabled = true -- set false untuk mematikan
-if genv.__SkillCheckConns then
-    for _, c in ipairs(genv.__SkillCheckConns) do pcall(function() c:Disconnect() end) end
-end
-local conns = {}
-genv.__SkillCheckConns = conns
-
-local function normalize(a)
-    return ((a + 180) % 360) - 180
-end
-
-local function isShown(obj)
-    local cur = obj
-    while cur and cur ~= PlayerGui do
-        if cur:IsA("GuiObject") and not cur.Visible then return false end
-        if cur:IsA("ScreenGui") and not cur.Enabled then return false end
-        cur = cur.Parent
+    local genv = (getgenv and getgenv()) or _G
+    if genv.__SkillCheckCleanup then
+        pcall(genv.__SkillCheckCleanup)
     end
-    return cur == PlayerGui
-end
+    genv.SkillCheckEnabled = true
 
-local function getAngle(obj)
-    if obj:IsA("GuiObject") or obj:IsA("UIGradient") then
-        return obj.Rotation
+    local conns = {}
+    local myGui = nil
+    genv.__SkillCheckCleanup = function()
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        if myGui then pcall(function() myGui:Destroy() end) end
     end
-    return nil
-end
 
--- ======================= DISCOVER =======================
-local function runDiscover()
-    print("[SkillCheck] DISCOVER aktif. Mulai repair generator dan tunggu skill check muncul.")
-    local last, moves, reported = {}, {}, {}
-    local acc = 0
-    local c = RunService.Heartbeat:Connect(function(dt)
-        acc += dt
-        if acc < 0.05 then return end
-        acc = 0
-        for _, d in ipairs(PlayerGui:GetDescendants()) do
-            if (d:IsA("GuiObject") or d:IsA("UIGradient")) and isShown(d) then
-                local r = d.Rotation
-                local prev = last[d]
-                last[d] = r
-                if prev and math.abs(normalize(r - prev)) > 0.01 then
-                    moves[d] = (moves[d] or 0) + 1
-                    if moves[d] >= 6 and not reported[d] then
-                        reported[d] = true
-                        print(("[SkillCheck] BERGERAK (kandidat jarum): %s [%s] rot=%.2f"):format(d:GetFullName(), d.ClassName, r))
-                        local root = d:FindFirstAncestorWhichIsA("ScreenGui") or d.Parent
-                        print("[SkillCheck] Isi sekitar (nama | class | rotation | visible):")
-                        for _, s in ipairs(root:GetDescendants()) do
-                            if s:IsA("GuiObject") or s:IsA("UIGradient") then
-                                local vis = s:IsA("GuiObject") and tostring(s.Visible) or "-"
-                                print(("  %s | %s | %.2f | %s"):format(s:GetFullName(), s.ClassName, s.Rotation, vis))
+    -- ======================= LOG DI LAYAR =======================
+    local logLines = {}
+    local label = nil
+
+    local function buildGui()
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "SkillCheckLog"
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 999
+        local parent = (gethui and gethui()) or PlayerGui
+        gui.Parent = parent
+        myGui = gui
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(0.42, 0, 0.4, 0)
+        frame.Position = UDim2.new(0.01, 0, 0.3, 0)
+        frame.BackgroundColor3 = Color3.new(0, 0, 0)
+        frame.BackgroundTransparency = 0.35
+        frame.Parent = gui
+
+        label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -4, 1, -26)
+        label.Position = UDim2.new(0, 2, 0, 2)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextSize = 11
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Bottom
+        label.TextWrapped = true
+        label.Font = Enum.Font.Code
+        label.Text = ""
+        label.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.5, 0, 0, 22)
+        btn.Position = UDim2.new(0, 2, 1, -24)
+        btn.Text = "Copy log"
+        btn.TextSize = 12
+        btn.Parent = frame
+        btn.MouseButton1Click:Connect(function()
+            local full = table.concat(logLines, "\n")
+            if setclipboard then
+                setclipboard(full)
+                btn.Text = "Tersalin!"
+            else
+                btn.Text = "setclipboard tidak ada"
+            end
+            task.delay(1.5, function() btn.Text = "Copy log" end)
+        end)
+
+        local hide = Instance.new("TextButton")
+        hide.Size = UDim2.new(0.5, -6, 0, 22)
+        hide.Position = UDim2.new(0.5, 4, 1, -24)
+        hide.Text = "Sembunyikan"
+        hide.TextSize = 12
+        hide.Parent = frame
+        hide.MouseButton1Click:Connect(function() label.Visible = not label.Visible end)
+    end
+
+    local function log(msg)
+        print("[SkillCheck] " .. msg)
+        table.insert(logLines, msg)
+        if #logLines > 600 then table.remove(logLines, 1) end
+        if label then
+            local from = math.max(1, #logLines - 25)
+            label.Text = table.concat(logLines, "\n", from, #logLines)
+        end
+    end
+
+    pcall(buildGui)
+    log("script dimuat, mode = " .. tostring(CONFIG.Mode))
+
+    -- ======================= UTIL =======================
+    local function normalize(a)
+        return ((a + 180) % 360) - 180
+    end
+
+    local function isOurs(obj)
+        return myGui ~= nil and obj:IsDescendantOf(myGui)
+    end
+
+    local function isShown(obj)
+        local cur = obj
+        while cur and cur ~= PlayerGui do
+            if cur:IsA("GuiObject") and not cur.Visible then return false end
+            if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+            cur = cur.Parent
+        end
+        return cur == PlayerGui
+    end
+
+    local function describe(s)
+        local parts = { s:GetFullName(), s.ClassName, string.format("rot=%.2f", s.Rotation) }
+        if s:IsA("GuiObject") then
+            table.insert(parts, "vis=" .. tostring(s.Visible))
+            table.insert(parts, string.format("size=%.0f,%.0f", s.AbsoluteSize.X, s.AbsoluteSize.Y))
+            table.insert(parts, string.format("pos=%.0f,%.0f", s.AbsolutePosition.X, s.AbsolutePosition.Y))
+        elseif s:IsA("UIGradient") then
+            table.insert(parts, string.format("offset=%.2f,%.2f", s.Offset.X, s.Offset.Y))
+            local kp = {}
+            for _, k in ipairs(s.Transparency.Keypoints) do
+                table.insert(kp, string.format("%.2f:%.2f", k.Time, k.Value))
+            end
+            table.insert(parts, "transp=" .. table.concat(kp, ","))
+        end
+        return table.concat(parts, " | ")
+    end
+
+    -- ======================= DISCOVER =======================
+    local function runDiscover()
+        log("DISCOVER aktif. Repair generator sampai skill check muncul.")
+        local last, moves, reported = {}, {}, {}
+        local acc = 0
+        table.insert(conns, RunService.Heartbeat:Connect(function(dt)
+            acc = acc + dt
+            if acc < 0.08 then return end
+            acc = 0
+            for _, d in ipairs(PlayerGui:GetDescendants()) do
+                if (d:IsA("GuiObject") or d:IsA("UIGradient")) and not isOurs(d) and isShown(d) then
+                    local r = d.Rotation
+                    local prev = last[d]
+                    last[d] = r
+                    if prev and math.abs(normalize(r - prev)) > 0.01 then
+                        moves[d] = (moves[d] or 0) + 1
+                        if moves[d] >= 6 and not reported[d] then
+                            reported[d] = true
+                            log("BERGERAK (kandidat jarum): " .. d.Name .. " [" .. d.ClassName .. "]")
+                            local root = d:FindFirstAncestorWhichIsA("ScreenGui") or d.Parent
+                            log("Isi " .. root.Name .. ":")
+                            local n = 0
+                            for _, s in ipairs(root:GetDescendants()) do
+                                if (s:IsA("GuiObject") or s:IsA("UIGradient")) and n < 120 then
+                                    n = n + 1
+                                    log("  " .. describe(s))
+                                end
                             end
                         end
                     end
                 end
             end
-        end
-    end)
-    table.insert(conns, c)
-end
-
--- ========================= AUTO =========================
-local function sendHit()
-    local m = CONFIG.HitMethod
-    if m == "Key" then
-        VIM:SendKeyEvent(true, CONFIG.HitKey, false, game)
-        task.wait(0.02)
-        VIM:SendKeyEvent(false, CONFIG.HitKey, false, game)
-    elseif m == "Click" then
-        local pos = CONFIG.ClickPosition or (workspace.CurrentCamera.ViewportSize / 2)
-        VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-        task.wait(0.02)
-        VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
-    elseif m == "Remote" then
-        if CONFIG.RemoteHit then CONFIG.RemoteHit() end
+        end))
     end
-end
 
-local function runAuto()
-    assert(CONFIG.NeedleFinder and CONFIG.ZoneFinder, "Isi NeedleFinder dan ZoneFinder dari hasil discover.")
-    assert(CONFIG.ZoneCenterOffset and CONFIG.ZoneHalfWidth, "Isi ZoneCenterOffset dan ZoneHalfWidth.")
+    -- Spy input + remote: catat remote yang terkirim sesaat setelah kamu menekan skill check manual.
+    local spyUntil = 0
+    local function runSpy()
+        table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
+            spyUntil = os.clock() + 0.5
+            log("INPUT: " .. tostring(input.UserInputType) .. " / " .. tostring(input.KeyCode))
+        end))
+        if hookmetamethod and getnamecallmethod and newcclosure then
+            local seen = {}
+            local oldNamecall
+            oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+                local m = getnamecallmethod()
+                if (m == "FireServer" or m == "InvokeServer") and os.clock() < spyUntil then
+                    local key = self:GetFullName() .. m
+                    if not seen[key] then
+                        seen[key] = true
+                        local args = table.pack(...)
+                        local out = {}
+                        for i = 1, math.min(args.n, 6) do out[i] = tostring(args[i]) end
+                        log("REMOTE: " .. self:GetFullName() .. ":" .. m .. "(" .. table.concat(out, ", ") .. ")")
+                    end
+                end
+                return oldNamecall(self, ...)
+            end))
+            log("remote spy aktif (tekan skill check manual untuk melihat remote-nya)")
+        else
+            log("hookmetamethod tidak tersedia di executor ini: remote spy dilewati")
+        end
+    end
 
-    local prevAngle, prevT, lastHit = nil, nil, 0
-    local c = RunService.Heartbeat:Connect(function()
-        if not genv.SkillCheckEnabled then return end
-        local ok, needle = pcall(CONFIG.NeedleFinder, PlayerGui)
-        local ok2, zone = pcall(CONFIG.ZoneFinder, PlayerGui)
-        if not (ok and ok2 and needle and zone and isShown(needle) and isShown(zone)) then
-            prevAngle, prevT = nil, nil
+    -- ========================= AUTO =========================
+    local function sendHit()
+        local m = CONFIG.HitMethod
+        if m == "Key" then
+            VIM:SendKeyEvent(true, CONFIG.HitKey, false, game)
+            task.wait(0.02)
+            VIM:SendKeyEvent(false, CONFIG.HitKey, false, game)
+        elseif m == "Click" then
+            local pos = CONFIG.ClickPosition or (workspace.CurrentCamera.ViewportSize / 2)
+            VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.wait(0.02)
+            VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+        elseif m == "Remote" then
+            if CONFIG.RemoteHit then CONFIG.RemoteHit() end
+        end
+    end
+
+    local function resolve(finder, name)
+        if finder then
+            local ok, obj = pcall(finder, PlayerGui)
+            return ok and obj or nil
+        end
+        if name then
+            return PlayerGui:FindFirstChild(name, true)
+        end
+        return nil
+    end
+
+    local function runAuto()
+        if not ((CONFIG.NeedleFinder or CONFIG.NeedleName) and (CONFIG.ZoneFinder or CONFIG.ZoneName)) then
+            log("ERROR: isi NeedleName/ZoneName (atau finder) dari hasil discover.")
+            return
+        end
+        if not (CONFIG.ZoneCenterOffset and CONFIG.ZoneHalfWidth) then
+            log("ERROR: isi ZoneCenterOffset dan ZoneHalfWidth.")
             return
         end
 
-        local now = os.clock()
-        local a = getAngle(needle)
-        local z = getAngle(zone)
-        if not a or not z then return end
-
-        if prevAngle and prevT and now > prevT then
-            local omega = normalize(a - prevAngle) / (now - prevT) -- derajat/detik (bertanda)
-            local predicted = a + omega * CONFIG.InputLatency
-            local center = z + CONFIG.ZoneCenterOffset
-            local diff = math.abs(normalize(predicted - center))
-            if diff <= CONFIG.ZoneHalfWidth * CONFIG.HitMargin and now - lastHit > CONFIG.Cooldown then
-                lastHit = now
-                task.spawn(sendHit)
+        local prevAngle, prevT, lastHit = nil, nil, 0
+        table.insert(conns, RunService.Heartbeat:Connect(function()
+            if not genv.SkillCheckEnabled then return end
+            local needle = resolve(CONFIG.NeedleFinder, CONFIG.NeedleName)
+            local zone = resolve(CONFIG.ZoneFinder, CONFIG.ZoneName)
+            if not (needle and zone and isShown(needle) and isShown(zone)) then
+                prevAngle, prevT = nil, nil
+                return
             end
-        end
-        prevAngle, prevT = a, now
-    end)
-    table.insert(conns, c)
-    print("[SkillCheck] AUTO aktif. Matikan dengan getgenv().SkillCheckEnabled = false")
-end
 
-if CONFIG.Mode == "discover" then runDiscover() else runAuto() end
+            local now = os.clock()
+            local a, z = needle.Rotation, zone.Rotation
+            if prevAngle and prevT and now > prevT then
+                local omega = normalize(a - prevAngle) / (now - prevT)
+                local predicted = a + omega * CONFIG.InputLatency
+                local center = z + CONFIG.ZoneCenterOffset
+                local diff = math.abs(normalize(predicted - center))
+                if diff <= CONFIG.ZoneHalfWidth * CONFIG.HitMargin and now - lastHit > CONFIG.Cooldown then
+                    lastHit = now
+                    task.spawn(sendHit)
+                    log(string.format("HIT needle=%.1f zone=%.1f diff=%.1f", a, center, diff))
+                end
+            end
+            prevAngle, prevT = a, now
+        end))
+        log("AUTO aktif. Matikan: getgenv().SkillCheckEnabled = false")
+    end
+
+    local okRun, err = pcall(function()
+        if CONFIG.Mode == "discover" then
+            runDiscover()
+            runSpy()
+        else
+            runAuto()
+        end
+    end)
+    if not okRun then
+        log("ERROR: " .. tostring(err))
+    end
+end
