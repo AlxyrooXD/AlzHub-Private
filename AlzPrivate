@@ -1,0 +1,106 @@
+-- violence district auto skill check // client-side, executor
+-- ui names = asumsi, dump pakai dex / ui inspector kalau beda
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local LP = Players.LocalPlayer
+
+local CFG = {
+    Enabled = true,
+    Key = Enum.KeyCode.Space,
+    Toggle = Enum.KeyCode.RightAlt,
+    Reaction = 0.018,        -- detik, delay sebelum tekan
+    Jitter = 0.012,          -- variasi acak biar ga kaku
+    Cooldown = 0.25,         -- minimal jeda antar tekan
+    ScanInterval = 0.25,     -- rescan GUI kalau cache mati
+    Pad = 2,                 -- toleransi pixel
+    FrameNames = { "skillcheck", "skill", "check" },
+    NeedleNames = { "needle", "pointer", "marker", "indicator" },
+    ZoneNames = { "success", "great", "zone", "good" },
+}
+
+local function nameMatch(name, list)
+    local l = name:lower()
+    for _, v in ipairs(list) do
+        if l:find(v, 1, true) then return true end
+    end
+    return false
+end
+
+local function findCheck()
+    local gui = LP:FindFirstChildOfClass("PlayerGui")
+    if not gui then return nil end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("GuiObject") and d.Visible and nameMatch(d.Name, CFG.FrameNames) then
+            local needle, zone
+            for _, c in ipairs(d:GetDescendants()) do
+                if c:IsA("GuiObject") and c.Visible then
+                    if not needle and nameMatch(c.Name, CFG.NeedleNames) then
+                        needle = c
+                    elseif not zone and nameMatch(c.Name, CFG.ZoneNames) then
+                        zone = c
+                    end
+                end
+            end
+            if needle and zone then return needle, zone end
+        end
+    end
+    return nil
+end
+
+local cacheN, cacheZ, cacheT = nil, nil, 0
+local function getCheck()
+    if cacheN and cacheZ and cacheN.Parent and cacheZ.Parent
+        and cacheN.Visible and cacheZ.Visible then
+        return cacheN, cacheZ
+    end
+    if tick() - cacheT < CFG.ScanInterval then return nil end
+    cacheT = tick()
+    cacheN, cacheZ = findCheck()
+    return cacheN, cacheZ
+end
+
+-- center of needle inside zone box
+-- // zona rotasi: bounding box, akurat kalau zona ga di-rotate
+local function inZone(needle, zone, pad)
+    local np, ns = needle.AbsolutePosition, needle.AbsoluteSize
+    local zp, zs = zone.AbsolutePosition, zone.AbsoluteSize
+    local cx = np.X + ns.X / 2
+    local cy = np.Y + ns.Y / 2
+    return cx >= zp.X - pad and cx <= zp.X + zs.X + pad
+       and cy >= zp.Y - pad and cy <= zp.Y + zs.Y + pad
+end
+
+local busy = false
+local lastPress = 0
+
+local function press()
+    task.wait(math.max(0, CFG.Reaction + (math.random() - 0.5) * CFG.Jitter))
+    VIM:SendKeyEvent(true, CFG.Key, false, game)
+    task.wait(0.03)
+    VIM:SendKeyEvent(false, CFG.Key, false, game)
+end
+
+RunService.Heartbeat:Connect(function()
+    if not CFG.Enabled or busy then return end
+    local needle, zone = getCheck()
+    if not needle then return end
+    if tick() - lastPress < CFG.Cooldown then return end
+    if inZone(needle, zone, CFG.Pad) then
+        busy = true
+        lastPress = tick()
+        task.spawn(function()
+            press()
+            busy = false
+        end)
+    end
+end)
+
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == CFG.Toggle then
+        CFG.Enabled = not CFG.Enabled
+    end
+end)
