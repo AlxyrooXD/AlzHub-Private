@@ -1,285 +1,549 @@
--- auto skill check v3 // roblox executor, deteksi zona putih + needle tanpa nama frame
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local VIM = game:GetService("VirtualInputManager")
-local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
-local LP = Players.LocalPlayer
-local PG = LP:WaitForChild("PlayerGui")
+local LocalPlayer = Players.LocalPlayer
 
-local CFG = {
-    Enabled = false,
-    Key = Enum.KeyCode.Space,
-    Shape = "auto",          -- "auto" | "linear" | "circle"
-    WhiteMin = 0.85,         -- kecerahan minimal zona (0-1)
-    ZoneMaxScreen = 0.6,     -- zona lebih lebar dari 60% layar = background, bukan bar
-    ZoneMinPx = 6,
-    NeedleThinPx = 5,        -- tebal needle maksimal (px)
-    TolerancePct = 0.15,     -- margin tiap sisi, fraksi setengah zona
-    ReactMin = 0.02,
-    ReactMax = 0.06,
-    ScanEvery = 0.15,        -- detik antar scan ulang
-    Cooldown = 0.35,
+local CONFIG = {
+	NameKey = Enum.KeyCode.RightShift,
+	DistanceKey = Enum.KeyCode.RightControl,
+	MenuKey = Enum.KeyCode.Insert,                         -- sembunyikan/tampilkan window
+	NameEnabled = true,
+	DistanceEnabled = true,
+	UseDisplayName = false,
+	MaxDistance = 1000,                                    -- studs
+	DefaultNameColor = Color3.fromRGB(255, 243, 163),      -- #FFF3A3
+	DefaultDistanceColor = Color3.fromRGB(255, 210, 31),   -- #FFD21F
+	NameTextSize = 14,
+	DistanceTextSize = 13,
+	NameOffset = Vector3.new(0, 2.5, 0),                   -- relatif ke Head
+	DistanceOffset = Vector3.new(0, -5, 0),                -- relatif ke Head; belum dikalibrasi
+	UpdateInterval = 0.2,                                  -- detik
 }
 
-local S = {
-    zone = nil, needle = nil, container = nil, shape = "linear",
-    busy = false, lastPress = 0, lastScan = 0, fired = nil, status = "off",
+local PALETTE = {
+	Color3.fromRGB(255, 243, 163), -- #FFF3A3
+	Color3.fromRGB(255, 233, 122), -- #FFE97A
+	Color3.fromRGB(255, 223, 79),  -- #FFDF4F
+	Color3.fromRGB(255, 210, 31),  -- #FFD21F
+	Color3.fromRGB(245, 197, 24),  -- #F5C518
+	Color3.fromRGB(224, 172, 0),   -- #E0AC00
+	Color3.fromRGB(255, 201, 60),  -- #FFC93C
+	Color3.fromRGB(255, 179, 0),   -- #FFB300
 }
 
-local function isShown(o)
-    local c = o
-    while c and c ~= PG do
-        if c:IsA("GuiObject") and not c.Visible then return false end
-        if c:IsA("LayerCollector") and not c.Enabled then return false end
-        c = c.Parent
-    end
-    return c == PG
+local THEME = {
+	panel = Color3.fromRGB(255, 255, 255),
+	panelTransparency = 0.3,                 -- 0 = solid putih, 1 = tembus penuh; belum dikalibrasi
+	field = Color3.fromRGB(255, 255, 255),
+	line = Color3.fromRGB(200, 200, 200),
+	text = Color3.fromRGB(26, 26, 26),
+	subtext = Color3.fromRGB(58, 58, 58),
+	off = Color3.fromRGB(215, 215, 215),
+	on = Color3.fromRGB(245, 197, 24),
+	select = Color3.fromRGB(26, 26, 26),     -- garis tepi swatch yang dipilih
+}
+
+local State = {
+	nameEnabled = CONFIG.NameEnabled,
+	distanceEnabled = CONFIG.DistanceEnabled,
+	nameColor = CONFIG.DefaultNameColor,
+	distanceColor = CONFIG.DefaultDistanceColor,
+}
+
+local connections: { RBXScriptConnection } = {}
+local function track(connection: RBXScriptConnection)
+	table.insert(connections, connection)
 end
 
-local function isWhite(o)
-    local c = o.BackgroundColor3
-    return (c.R + c.G + c.B) / 3 >= CFG.WhiteMin and o.BackgroundTransparency < 0.5
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local tagFolder = Instance.new("Folder")
+tagFolder.Name = "EspTags"
+tagFolder.Parent = playerGui
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "EspWindow"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+---------------------------------------------------------------------
+-- Komponen UI
+---------------------------------------------------------------------
+local function corner(instance: Instance, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = instance
 end
 
-local function isThin(o, ref)
-    local s = o.AbsoluteSize
-    return math.min(s.X, s.Y) <= math.max(CFG.NeedleThinPx, ref * 0.06)
+local function createLabel(parent: Instance, text: string, size: number, color: Color3, order: number): TextLabel
+	local label = Instance.new("TextLabel")
+	label.LayoutOrder = order
+	label.Size = UDim2.new(1, 0, 0, size + 10)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = size
+	label.TextColor3 = color
+	label.Parent = parent
+	return label
 end
 
-local function center(o)
-    local p, s = o.AbsolutePosition, o.AbsoluteSize
-    return p.X + s.X / 2, p.Y + s.Y / 2
+local function createToggle(parent: Instance, order: number, text: string, initial: boolean, onChanged: (boolean) -> ()): (boolean) -> ()
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, 0, 0, 36)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -64, 1, 0)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 15
+	label.TextColor3 = THEME.text
+	label.Parent = row
+
+	local trackButton = Instance.new("TextButton")
+	trackButton.Size = UDim2.fromOffset(52, 26)
+	trackButton.Position = UDim2.new(1, -52, 0.5, -13)
+	trackButton.Text = ""
+	trackButton.AutoButtonColor = false
+	trackButton.Parent = row
+	corner(trackButton, 13)
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = THEME.line
+	stroke.Parent = trackButton
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(20, 20)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = trackButton
+	corner(knob, 10)
+
+	local current = initial
+	local function paint(value: boolean, animate: boolean)
+		local knobPos = value and UDim2.fromOffset(29, 3) or UDim2.fromOffset(3, 3)
+		local trackColor = value and THEME.on or THEME.off
+		if animate then
+			local info = TweenInfo.new(0.15, Enum.EasingStyle.Quad)
+			TweenService:Create(knob, info, { Position = knobPos }):Play()
+			TweenService:Create(trackButton, info, { BackgroundColor3 = trackColor }):Play()
+		else
+			knob.Position = knobPos
+			trackButton.BackgroundColor3 = trackColor
+		end
+	end
+	paint(initial, false)
+
+	local function set(value: boolean)
+		current = value
+		paint(value, true)
+		onChanged(value)
+	end
+	track(trackButton.MouseButton1Click:Connect(function()
+		set(not current)
+	end))
+	return set
 end
 
-local function angleDiff(a, b)
-    local d = (a - b) % 360
-    if d > 180 then d = d - 360 end
-    return math.abs(d)
+local function createPalette(parent: Instance, order: number, initial: Color3, onChanged: (Color3) -> ())
+	local holder = Instance.new("Frame")
+	holder.LayoutOrder = order
+	holder.Size = UDim2.new(1, 0, 0, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	holder.BackgroundTransparency = 1
+	holder.Parent = parent
+
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 8)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = holder
+
+	local grid = Instance.new("Frame")
+	grid.LayoutOrder = 1
+	grid.Size = UDim2.new(1, 0, 0, 24)
+	grid.BackgroundTransparency = 1
+	grid.Parent = holder
+
+	local gridLayout = Instance.new("UIListLayout")
+	gridLayout.FillDirection = Enum.FillDirection.Horizontal
+	gridLayout.Padding = UDim.new(0, 8)
+	gridLayout.Parent = grid
+
+	local hexRow = Instance.new("Frame")
+	hexRow.LayoutOrder = 2
+	hexRow.Size = UDim2.new(1, 0, 0, 28)
+	hexRow.BackgroundTransparency = 1
+	hexRow.Parent = holder
+
+	local preview = Instance.new("Frame")
+	preview.Size = UDim2.fromOffset(28, 28)
+	preview.BorderSizePixel = 0
+	preview.Parent = hexRow
+	corner(preview, 6)
+
+	local hexBox = Instance.new("TextBox")
+	hexBox.Size = UDim2.new(1, -38, 1, 0)
+	hexBox.Position = UDim2.fromOffset(38, 0)
+	hexBox.BackgroundColor3 = THEME.field
+	hexBox.ClearTextOnFocus = false
+	hexBox.PlaceholderText = "#RRGGBB"
+	hexBox.Font = Enum.Font.GothamMedium
+	hexBox.TextSize = 14
+	hexBox.TextColor3 = THEME.text
+	hexBox.PlaceholderColor3 = THEME.subtext
+	hexBox.Parent = hexRow
+	corner(hexBox, 6)
+	hexBox.BackgroundTransparency = 0.4
+
+	local swatches: { [TextButton]: { color: Color3, stroke: UIStroke } } = {}
+	local selected = initial
+
+	local function apply(color: Color3, notify: boolean)
+		selected = color
+		preview.BackgroundColor3 = color
+		hexBox.Text = "#" .. color:ToHex()
+		for _, data in swatches do
+			data.stroke.Thickness = (data.color:ToHex() == color:ToHex()) and 2 or 0
+		end
+		if notify then
+			onChanged(color)
+		end
+	end
+
+	for _, color in PALETTE do
+		local swatch = Instance.new("TextButton")
+		swatch.Size = UDim2.fromOffset(24, 24)
+		swatch.BackgroundColor3 = color
+		swatch.Text = ""
+		swatch.AutoButtonColor = false
+		swatch.Parent = grid
+		corner(swatch, 6)
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = THEME.select
+		stroke.Thickness = 0
+		stroke.Parent = swatch
+		swatches[swatch] = { color = color, stroke = stroke }
+		track(swatch.MouseButton1Click:Connect(function()
+			apply(color, true)
+		end))
+	end
+
+	track(hexBox.FocusLost:Connect(function()
+		local ok, parsed = pcall(Color3.fromHex, hexBox.Text)
+		if ok and typeof(parsed) == "Color3" then
+			apply(parsed, true)
+		else
+			hexBox.Text = "#" .. selected:ToHex()
+		end
+	end))
+
+	apply(initial, false)
 end
 
-local function findPair()
-    local sv = workspace.CurrentCamera.ViewportSize
-    for _, z in ipairs(PG:GetDescendants()) do
-        if z:IsA("GuiObject") and isWhite(z) and isShown(z) then
-            local zs = z.AbsoluteSize
-            if zs.X >= CFG.ZoneMinPx and zs.X <= sv.X * CFG.ZoneMaxScreen and zs.Y > 0 then
-                local c = z.Parent
-                for _ = 1, 4 do
-                    if not c or c == PG then break end
-                    if c:IsA("GuiObject") and c.AbsoluteSize.X > 0 and c.AbsoluteSize.Y > 0 then
-                        local cs = c.AbsoluteSize
-                        local shape = CFG.Shape
-                        if shape == "auto" then
-                            local ratio = cs.X / cs.Y
-                            shape = (ratio > 0.8 and ratio < 1.25) and "circle" or "linear"
-                        end
-                        for _, n in ipairs(c:GetDescendants()) do
-                            if n ~= z and n:IsA("GuiObject") and not isWhite(n) and isShown(n)
-                                and isThin(n, math.min(cs.X, cs.Y)) then
-                                local ns = n.AbsoluteSize
-                                if math.max(ns.X, ns.Y) > 0 and math.max(ns.X, ns.Y) <= math.max(cs.X, cs.Y) then
-                                    return z, n, c, shape
-                                end
-                            end
-                        end
-                    end
-                    c = c.Parent
-                end
-            end
-        end
-    end
-    return nil
+---------------------------------------------------------------------
+-- Window
+---------------------------------------------------------------------
+local window = Instance.new("Frame")
+window.Name = "Window"
+window.Size = UDim2.fromOffset(280, 0)
+window.AutomaticSize = Enum.AutomaticSize.Y
+window.Position = UDim2.fromOffset(20, 80)
+window.BackgroundColor3 = THEME.panel
+window.BorderSizePixel = 0
+window.Parent = gui
+corner(window, 8)
+window.BackgroundTransparency = THEME.panelTransparency
+
+local windowStroke = Instance.new("UIStroke")
+windowStroke.Color = Color3.fromRGB(255, 255, 255)
+windowStroke.Transparency = 0.1
+windowStroke.Parent = window
+
+local windowList = Instance.new("UIListLayout")
+windowList.SortOrder = Enum.SortOrder.LayoutOrder
+windowList.Parent = window
+
+local titleBar = Instance.new("TextButton")
+titleBar.LayoutOrder = 1
+titleBar.Size = UDim2.new(1, 0, 0, 40)
+titleBar.BackgroundTransparency = 1
+titleBar.Text = ""
+titleBar.AutoButtonColor = false
+titleBar.Parent = window
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -44, 1, 0)
+titleLabel.Position = UDim2.fromOffset(12, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "ESP"
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 16
+titleLabel.TextColor3 = THEME.text
+titleLabel.Parent = titleBar
+
+local arrow = Instance.new("TextLabel")
+arrow.Size = UDim2.fromOffset(30, 40)
+arrow.Position = UDim2.new(1, -34, 0, 0)
+arrow.BackgroundTransparency = 1
+arrow.Text = "v"
+arrow.Font = Enum.Font.GothamBold
+arrow.TextSize = 14
+arrow.TextColor3 = THEME.subtext
+arrow.Parent = titleBar
+
+local body = Instance.new("Frame")
+body.LayoutOrder = 2
+body.Size = UDim2.new(1, 0, 0, 0)
+body.AutomaticSize = Enum.AutomaticSize.Y
+body.BackgroundTransparency = 1
+body.Parent = window
+
+local bodyPadding = Instance.new("UIPadding")
+bodyPadding.PaddingLeft = UDim.new(0, 12)
+bodyPadding.PaddingRight = UDim.new(0, 12)
+bodyPadding.PaddingBottom = UDim.new(0, 12)
+bodyPadding.Parent = body
+
+local bodyList = Instance.new("UIListLayout")
+bodyList.Padding = UDim.new(0, 6)
+bodyList.SortOrder = Enum.SortOrder.LayoutOrder
+bodyList.Parent = body
+
+-- Drag + lipat lewat title bar (mouse dan sentuhan)
+local collapsed = false
+local dragging, moved = false, false
+local dragStart, startPosition = Vector3.zero, window.Position
+
+local function isPointer(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
 end
 
-local function hit(z, n, c, shape)
-    local zs = z.AbsoluteSize
-    local zx, zy = center(z)
-    local nx, ny = center(n)
-    if shape == "circle" then
-        local cx, cy = center(c)
-        local r = math.sqrt((zx - cx) ^ 2 + (zy - cy) ^ 2)
-        if r <= 0 then return false end
-        local zAng = math.deg(math.atan2(zy - cy, zx - cx))
-        local nAng = math.deg(math.atan2(ny - cy, nx - cx))
-        local half = math.deg(math.atan((zs.X / 2) / r))
-        return angleDiff(nAng, zAng) <= half * (1 - CFG.TolerancePct)
-    end
-    local inner = zs.X / 2 * (1 - CFG.TolerancePct)
-    return math.abs(nx - zx) <= inner
+track(titleBar.InputBegan:Connect(function(input)
+	if isPointer(input) then
+		dragging, moved = true, false
+		dragStart, startPosition = input.Position, window.Position
+	end
+end))
+
+track(UserInputService.InputChanged:Connect(function(input)
+	local isMove = input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+	if dragging and isMove then
+		local delta = input.Position - dragStart
+		if delta.Magnitude > 6 then
+			moved = true
+		end
+		if moved then
+			window.Position = UDim2.new(
+				startPosition.X.Scale, startPosition.X.Offset + delta.X,
+				startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+			)
+		end
+	end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+	if dragging and isPointer(input) then
+		dragging = false
+		if not moved then
+			collapsed = not collapsed
+			body.Visible = not collapsed
+			arrow.Text = collapsed and "^" or "v"
+		end
+	end
+end))
+
+---------------------------------------------------------------------
+-- Logika ESP
+---------------------------------------------------------------------
+type Tag = {
+	nameGui: BillboardGui,
+	nameLabel: TextLabel,
+	distanceGui: BillboardGui,
+	distanceLabel: TextLabel,
+	head: BasePart,
+}
+
+local tags: { [Player]: Tag } = {}
+local playerConnections: { [Player]: { RBXScriptConnection } } = {}
+
+local function makeBillboard(head: BasePart, offset: Vector3, height: number): (BillboardGui, TextLabel)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Adornee = head
+	billboard.AlwaysOnTop = true
+	billboard.Size = UDim2.fromOffset(200, height)
+	billboard.StudsOffset = offset
+	billboard.Enabled = false
+	billboard.Parent = tagFolder
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBold
+	label.TextStrokeTransparency = 0.4
+	label.Parent = billboard
+	return billboard, label
 end
 
-local function press(z, n, c, shape)
-    S.busy = true
-    S.lastPress = os.clock()
-    task.spawn(function()
-        task.wait(CFG.ReactMin + math.random() * (CFG.ReactMax - CFG.ReactMin))
-        if CFG.Enabled and hit(z, n, c, shape) then
-            VIM:SendKeyEvent(true, CFG.Key, false, game)
-            task.wait(0.03)
-            VIM:SendKeyEvent(false, CFG.Key, false, game)
-        end
-        S.busy = false
-    end)
+local function removeTag(player: Player)
+	local tag = tags[player]
+	if tag then
+		tag.nameGui:Destroy()
+		tag.distanceGui:Destroy()
+		tags[player] = nil
+	end
 end
 
-local function dump()
-    print("---- dump ----")
-    print("enabled:", CFG.Enabled, "| shape cfg:", CFG.Shape)
-    local z, n, c, sh = findPair()
-    if z then
-        print("zone  :", z:GetFullName(), z.AbsolutePosition, z.AbsoluteSize)
-        print("needle:", n:GetFullName(), n.AbsolutePosition, n.AbsoluteSize)
-        print("cont  :", c:GetFullName(), c.AbsoluteSize)
-        print("shape :", sh, "| hit:", hit(z, n, c, sh))
-    else
-        print("pair: none")
-    end
-    print("---- end ----")
+local function createTag(player: Player, head: BasePart)
+	removeTag(player)
+
+	local nameGui, nameLabel = makeBillboard(head, CONFIG.NameOffset, 24)
+	nameGui.Name = "Name_" .. player.UserId
+	nameLabel.TextSize = CONFIG.NameTextSize
+	nameLabel.TextColor3 = State.nameColor
+	nameLabel.Text = CONFIG.UseDisplayName and player.DisplayName or player.Name
+
+	local distanceGui, distanceLabel = makeBillboard(head, CONFIG.DistanceOffset, 20)
+	distanceGui.Name = "Distance_" .. player.UserId
+	distanceLabel.TextSize = CONFIG.DistanceTextSize
+	distanceLabel.TextColor3 = State.distanceColor
+	distanceLabel.Text = "--m"
+
+	tags[player] = {
+		nameGui = nameGui,
+		nameLabel = nameLabel,
+		distanceGui = distanceGui,
+		distanceLabel = distanceLabel,
+		head = head,
+	}
 end
 
-RunService.Heartbeat:Connect(function()
-    if not CFG.Enabled then
-        S.status = "off"
-        return
-    end
-    local now = os.clock()
-    local invalid = not S.zone or not S.zone.Parent or not isShown(S.zone)
-        or not S.needle or not S.needle.Parent or not isShown(S.needle)
-    if invalid and now - S.lastScan >= CFG.ScanEvery then
-        S.lastScan = now
-        S.zone, S.needle, S.container, S.shape = findPair()
-    end
-    if not S.zone then
-        S.status = "cari bar putih..."
-        return
-    end
-    if not hit(S.zone, S.needle, S.container, S.shape) then
-        S.fired = nil
-        S.status = "tracking " .. S.shape
-        return
-    end
-    S.status = "in zone"
-    if S.busy or S.fired == S.zone or now - S.lastPress < CFG.Cooldown then return end
-    S.fired = S.zone
-    press(S.zone, S.needle, S.container, S.shape)
+local function trackPlayer(player: Player)
+	if player == LocalPlayer then
+		return
+	end
+
+	local list = {}
+	playerConnections[player] = list
+
+	local function onCharacter(character: Model)
+		removeTag(player)
+		local head = character:WaitForChild("Head", 10)
+		if head and head:IsA("BasePart") and character.Parent then
+			createTag(player, head)
+		end
+	end
+
+	table.insert(list, player.CharacterAdded:Connect(onCharacter))
+	table.insert(list, player.CharacterRemoving:Connect(function()
+		removeTag(player)
+	end))
+
+	if player.Character then
+		task.spawn(onCharacter, player.Character)
+	end
+end
+
+local function untrackPlayer(player: Player)
+	removeTag(player)
+	local list = playerConnections[player]
+	if list then
+		for _, connection in list do
+			connection:Disconnect()
+		end
+		playerConnections[player] = nil
+	end
+end
+
+local function update()
+	local myCharacter = LocalPlayer.Character
+	local myRoot = myCharacter and myCharacter:FindFirstChild("HumanoidRootPart")
+
+	for player, tag in tags do
+		if not tag.head.Parent then
+			removeTag(player)
+		else
+			local distance = myRoot and (tag.head.Position - myRoot.Position).Magnitude or nil
+			local inRange = distance == nil or distance <= CONFIG.MaxDistance
+			tag.nameGui.Enabled = State.nameEnabled and inRange
+			tag.distanceGui.Enabled = State.distanceEnabled and inRange and distance ~= nil
+			tag.nameLabel.TextColor3 = State.nameColor
+			tag.distanceLabel.TextColor3 = State.distanceColor
+			if distance then
+				tag.distanceLabel.Text = string.format("%dm", math.floor(distance + 0.5))
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------------
+-- Isi window
+---------------------------------------------------------------------
+createLabel(body, "Nama", 14, THEME.subtext, 1)
+local setNameToggle = createToggle(body, 2, "Tampilkan nama", State.nameEnabled, function(value)
+	State.nameEnabled = value
+	update()
+end)
+createPalette(body, 3, State.nameColor, function(color)
+	State.nameColor = color
+	update()
 end)
 
--- ===== gui =====
-local parent = (gethui and gethui()) or PG
+createLabel(body, "Jarak", 14, THEME.subtext, 4)
+local setDistanceToggle = createToggle(body, 5, "Tampilkan jarak", State.distanceEnabled, function(value)
+	State.distanceEnabled = value
+	update()
+end)
+createPalette(body, 6, State.distanceColor, function(color)
+	State.distanceColor = color
+	update()
+end)
 
-local sg = Instance.new("ScreenGui")
-sg.Name = "AutoSkillCheck"
-sg.ResetOnSpawn = false
-sg.Parent = parent
+---------------------------------------------------------------------
+-- Loop, hotkey, cleanup
+---------------------------------------------------------------------
+local elapsed = CONFIG.UpdateInterval
+track(RunService.Heartbeat:Connect(function(dt)
+	elapsed += dt
+	if elapsed >= CONFIG.UpdateInterval then
+		elapsed = 0
+		update()
+	end
+end))
 
-local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(200, 120)
-main.Position = UDim2.fromOffset(60, 200)
-main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-main.BorderSizePixel = 0
-main.Parent = sg
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+track(UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then
+		return
+	end
+	if input.KeyCode == CONFIG.NameKey then
+		setNameToggle(not State.nameEnabled)
+	elseif input.KeyCode == CONFIG.DistanceKey then
+		setDistanceToggle(not State.distanceEnabled)
+	elseif input.KeyCode == CONFIG.MenuKey then
+		window.Visible = not window.Visible
+	end
+end))
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, 0, 0, 28)
-title.BackgroundTransparency = 1
-title.Text = "auto skill check"
-title.TextColor3 = Color3.new(1, 1, 1)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.Parent = main
+track(Players.PlayerAdded:Connect(trackPlayer))
+track(Players.PlayerRemoving:Connect(untrackPlayer))
 
-local toggle = Instance.new("TextButton")
-toggle.Size = UDim2.new(0, 180, 0, 32)
-toggle.Position = UDim2.new(0, 10, 0, 30)
-toggle.BorderSizePixel = 0
-toggle.Font = Enum.Font.GothamSemibold
-toggle.TextSize = 14
-toggle.TextColor3 = Color3.new(1, 1, 1)
-toggle.Parent = main
-Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 6)
-
-local shapeBtn = Instance.new("TextButton")
-shapeBtn.Size = UDim2.new(0, 180, 0, 22)
-shapeBtn.Position = UDim2.new(0, 10, 0, 68)
-shapeBtn.BorderSizePixel = 0
-shapeBtn.Font = Enum.Font.Gotham
-shapeBtn.TextSize = 12
-shapeBtn.TextColor3 = Color3.new(1, 1, 1)
-shapeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 75)
-shapeBtn.Parent = main
-Instance.new("UICorner", shapeBtn).CornerRadius = UDim.new(0, 6)
-
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -20, 0, 16)
-statusLbl.Position = UDim2.new(0, 10, 0, 96)
-statusLbl.BackgroundTransparency = 1
-statusLbl.Font = Enum.Font.Gotham
-statusLbl.TextSize = 11
-statusLbl.TextColor3 = Color3.fromRGB(170, 170, 180)
-statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-statusLbl.Text = "off"
-statusLbl.Parent = main
-
-local function refresh()
-    toggle.Text = CFG.Enabled and "ON" or "OFF"
-    toggle.BackgroundColor3 = CFG.Enabled and Color3.fromRGB(60, 170, 90) or Color3.fromRGB(170, 60, 60)
-    shapeBtn.Text = "shape: " .. CFG.Shape
+for _, player in Players:GetPlayers() do
+	trackPlayer(player)
 end
-refresh()
 
-task.spawn(function()
-    while true do
-        if statusLbl.Text ~= S.status then statusLbl.Text = S.status end
-        task.wait(0.1)
-    end
-end)
-
-toggle.MouseButton1Click:Connect(function()
-    CFG.Enabled = not CFG.Enabled
-    refresh()
-end)
-
-local shapes = { "auto", "linear", "circle" }
-shapeBtn.MouseButton1Click:Connect(function()
-    local idx = 1
-    for i, v in ipairs(shapes) do
-        if v == CFG.Shape then idx = i end
-    end
-    CFG.Shape = shapes[idx % #shapes + 1]
-    S.zone = nil
-    refresh()
-end)
-
--- drag
-local dragging, dragStart, startPos
-title.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging = true
-        dragStart = input.Position
-        startPos = main.Position
-    end
-end)
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-end)
-UIS.InputChanged:Connect(function(input)
-    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-        local d = input.Position - dragStart
-        main.Position = UDim2.fromOffset(startPos.X.Offset + d.X, startPos.Y.Offset + d.Y)
-    end
-end)
-
--- hotkeys: Insert = hide gui, F6 = toggle, F7 = dump (F9 buat console)
-UIS.InputBegan:Connect(function(input, gpe)
-    if gpe then return end
-    if input.KeyCode == Enum.KeyCode.Insert then
-        main.Visible = not main.Visible
-    elseif input.KeyCode == Enum.KeyCode.F6 then
-        CFG.Enabled = not CFG.Enabled
-        refresh()
-    elseif input.KeyCode == Enum.KeyCode.F7 then
-        dump()
-    end
+gui.Destroying:Connect(function()
+	for _, connection in connections do
+		connection:Disconnect()
+	end
+	for player in playerConnections do
+		untrackPlayer(player)
+	end
+	tagFolder:Destroy()
 end)
