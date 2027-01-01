@@ -1,692 +1,856 @@
--- AllHack Hub 3.0 (rombakan dari 2.4): tanpa key, satu gaya, semua koneksi event dibersihkan saat window dihancurkan.
--- BELUM dijalankan di executor / Roblox. Format data (games.json, g/<slug>.json) diambil dari kode 2.4.
-do
-local VERSION = "3.0"
-local SITE = ""   -- ISI: base URL hub, tanpa "/" di akhir, mis. "https://contoh.net"
-
 local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
 local HttpService = game:GetService("HttpService")
-local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
-local MarketplaceService = game:GetService("MarketplaceService")
-local LP = Players.LocalPlayer
-local G = (getgenv and getgenv()) or _G
+local UserInputService = game:GetService("UserInputService")
 
----------------------------------------------------------------- http + file
-local function httpGet(url)
-    local ok, body = pcall(function() return game:HttpGet(url) end)
-    if ok and type(body) == "string" then return body end
-    local req = (syn and syn.request) or (http and http.request) or http_request or request
-    if req then
-        local ok2, res = pcall(req, {Url = url, Method = "GET"})
-        if ok2 and res and type(res.Body) == "string" then return res.Body end
+local BASE = "https://raw.githubusercontent.com/lixxWW/ViolenceDistrict/refs/heads/main/"
+local VIOLENCE_DISTRICT_PLACE_IDS = {
+    [93978595733734] = true,
+    [9245727061]     = true,
+}
+
+local STORAGE_FOLDER = "gethypnosis.xyz"
+local LAUNCHER_FILE = STORAGE_FOLDER .. "/Launcher.json"
+local CONFIGS_FILE = STORAGE_FOLDER .. "/Configs.json"
+
+local VD_VERSIONS = {
+    {
+        id = "v1.0.0",
+        title = "v1.0.0",
+        badge = "NEW",
+        subtitle = "Latest release (updated) — active rework build",
+        url = BASE .. "hypnosisrework.lua",
+    },
+    {
+        id = "Legacy",
+        title = "Legacy",
+        badge = "CLASSIC",
+        subtitle = "Old UI & more features — no longer updated",
+        url = BASE .. "violencedistrict.lua",
+    },
+}
+
+local SCRIPTS = {
+    [93978595733734] = BASE .. "violencedistrict.lua",   -- Violence District (Legacy)
+    [9245727061]     = BASE .. "violencedistrict.lua",   -- Violence District (Legacy)
+    [97598239454123] = BASE .. "growagarden.lua",         -- Grow a Garden 2
+    [77085202503540] = BASE .. "growagarden.lua",         -- Grow a Garden 2
+    [142823291]      = BASE .. "murdermystery2.lua",     -- Murder Mystery 2
+    [66654135]       = BASE .. "murdermystery2.lua",     -- Murder Mystery 2
+    [10265440494]    = BASE .. "1981.lua",               -- 1981 (Main / Lobby)
+    [72137289529544] = BASE .. "1981.lua",               -- 1981 (In-Game Match)
+    [6137321701]     = BASE .. "blair.lua",              -- Blair
+    [893973440]      = BASE .. "ftf.lua",                -- Flee the Facility
+    [13772394625]    = BASE .. "bladeball.lua",          -- Blade Ball
+}
+
+local GAME_SCRIPTS = {
+    [2153167977]     = BASE .. "formulapex.lua",         -- Formula Apex
+    [10778230069]    = BASE .. "chessblox.lua",          -- ChessBlox
+}
+
+local function resolveFs()
+    local isf = isfolder or (syn and syn.isfolder)
+    local mkf = makefolder or (syn and syn.makefolder)
+    local isfl = isfile or (syn and syn.isfile)
+    local rfl = readfile or (syn and syn.readfile)
+    local wfl = writefile or (syn and syn.writefile)
+    return isf, mkf, isfl, rfl, wfl
+end
+
+local function ensureStorageFolder()
+    local isf, mkf = resolveFs()
+    if not mkf then return end
+    pcall(function()
+        if isf then
+            if not isf(STORAGE_FOLDER) then
+                mkf(STORAGE_FOLDER)
+            end
+        else
+            mkf(STORAGE_FOLDER)
+        end
+    end)
+end
+
+local function readJsonFile(path)
+    local _, _, isfl, rfl = resolveFs()
+    if not rfl or not isfl then return nil end
+    local okExists, exists = pcall(isfl, path)
+    if not okExists or not exists then return nil end
+    local okRead, raw = pcall(rfl, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then return nil end
+    local okParse, parsed = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okParse and type(parsed) == "table" then
+        return parsed
     end
     return nil
 end
-local function getJSON(url)
-    local body = httpGet(url)
-    if not body then return nil end
-    local ok, d = pcall(function() return HttpService:JSONDecode(body) end)
-    return ok and d or nil
-end
 
-local FS = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
-local DIR = "AllHackHub"
-local MEM = type(G.AllHackMem) == "table" and G.AllHackMem or {}
-G.AllHackMem = MEM
-local function fread(name)
-    if not FS then return MEM[name] end
-    local ok, r = pcall(function() if isfile(DIR .. "/" .. name) then return readfile(DIR .. "/" .. name) end end)
-    return ok and r or nil
-end
-local function fwrite(name, text)
-    if not FS then MEM[name] = text return end
-    pcall(function()
-        if makefolder and not (isfolder and isfolder(DIR)) then makefolder(DIR) end
-        writefile(DIR .. "/" .. name, text)
+local function writeJsonFile(path, data)
+    local _, _, _, _, wfl = resolveFs()
+    if not wfl then return false end
+    ensureStorageFolder()
+    local ok = pcall(function()
+        wfl(path, HttpService:JSONEncode(data))
     end)
-end
-local function jread(name)
-    local raw = fread(name)
-    if type(raw) ~= "string" or raw == "" then return {} end
-    local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
-    return ok and type(d) == "table" and d or {}
-end
-local function jwrite(name, data)
-    local ok, s = pcall(function() return HttpService:JSONEncode(data) end)
-    if ok then fwrite(name, s) end
+    return ok
 end
 
----------------------------------------------------------------- data (dimuat SEBELUM window lama dihancurkan)
--- SITE kosong = MODE DEMO: data contoh di bawah, tanpa server. Skrip demo hanya print/warn, tidak menyentuh game.
-local DEMO = SITE == ""
-local DEMO_SCRIPTS = {
-    demo = {
-        {t = "Demo: Auto Farm", c = 'print("[demo] Auto Farm")', k = true, by = "demo", top = true, w = {1, 12}},
-        {t = "Demo: Teleport Menu", c = 'print("[demo] Teleport Menu")', k = true, by = "demo"},
-        {t = "Demo: ESP Players", c = 'print("[demo] ESP")', k = false, by = "demo"},
-        {t = "Demo: Old Script", c = 'print("[demo] old")', k = true, old = true, by = "demo"},
-        {t = "Demo: Error Test", c = 'error("sengaja error untuk tes toast")', k = true, by = "demo"},
-    },
-    universal = {
-        {t = "Universal: Infinite Jump", c = 'print("[demo] infinite jump")', k = true, by = "demo"},
-        {t = "Universal: Fly", c = 'print("[demo] fly")', k = false, by = "demo"},
-    },
-}
-local INDEX
-if DEMO then
-    INDEX = {universal = "universal", v = "demo", games = {
-        {s = "demo", n = "Demo Game", c = 5, k = 4, p = {}},
-        {s = "universal", n = "Universal", c = 2, k = 1, p = {}},
-    }}
-else
-    INDEX = getJSON(SITE .. "/hubdata/games.json?v=" .. tostring(os.time() // 600))
+local function getVersionById(versionId)
+    for i = 1, #VD_VERSIONS do
+        if VD_VERSIONS[i].id == versionId then
+            return VD_VERSIONS[i]
+        end
+    end
+    return nil
 end
-if not INDEX or type(INDEX.games) ~= "table" then
-    warn("[AllHack Hub] tidak bisa memuat games.json; window lama (kalau ada) dibiarkan.")
+
+local function downloadAndCompile(targetUrl)
+    local stamp = tostring(math.floor((os.time and os.time()) or tick()))
+    local nocacheUrl = targetUrl .. "?t=" .. stamp
+    local ok, scriptContent = pcall(function()
+        return game:HttpGet(nocacheUrl)
+    end)
+    if not ok or type(scriptContent) ~= "string" or #scriptContent == 0 then
+        ok, scriptContent = pcall(function()
+            return game:HttpGet(targetUrl)
+        end)
+    end
+    if not ok or type(scriptContent) ~= "string" or #scriptContent == 0 then
+        return nil, "Failed to download script from repository."
+    end
+    local fn, compileErr = loadstring(scriptContent)
+    if not fn then
+        return nil, "Compile error in target script: " .. tostring(compileErr)
+    end
+    return fn, nil
+end
+
+local function buildPalette()
+    local w = Color3.fromRGB(12, 12, 12)
+    local s = Color3.fromRGB(14, 14, 14)
+    local b = Color3.fromRGB(20, 20, 20)
+    local bd = Color3.fromRGB(28, 28, 28)
+    local ac = Color3.fromRGB(255, 255, 255)
+    local tm = Color3.fromRGB(255, 255, 255)
+    local td = Color3.fromRGB(120, 120, 130)
+
+    local savedConfigs = readJsonFile(CONFIGS_FILE)
+    if savedConfigs and type(savedConfigs.Configs) == "table" then
+        local activeName = savedConfigs.Active or "Default"
+        local cfg = savedConfigs.Configs[activeName] or savedConfigs.Configs["Default"]
+        if type(cfg) == "table" then
+            local function pickRgb(key, fallback)
+                local arr = cfg[key]
+                if type(arr) == "table" and type(arr[1]) == "number" and type(arr[2]) == "number" and type(arr[3]) == "number" then
+                    return Color3.new(arr[1], arr[2], arr[3])
+                end
+                return fallback
+            end
+            w  = pickRgb("UI_Color_WindowBg", w)
+            s  = pickRgb("UI_Color_SidebarBg", s)
+            b  = pickRgb("UI_Color_ButtonBg", b)
+            bd = pickRgb("UI_Color_Border", bd)
+            ac = pickRgb("UI_Color_Accent", ac)
+            tm = pickRgb("UI_Color_TextMain", tm)
+            td = pickRgb("UI_Color_TextDim", td)
+        end
+    end
+
+    return {
+        WindowBg     = w,
+        SidebarBg    = s,
+        ModuleBg     = s:Lerp(tm, 0.02),
+        ButtonBg     = b,
+        HoverBg      = b:Lerp(ac, 0.14),
+        Divider      = s:Lerp(bd, 0.65),
+        Border       = bd,
+        BorderActive = bd:Lerp(ac, 0.25),
+        Accent       = ac,
+        TextActive   = tm,
+        ButtonText   = tm:Lerp(td, 0.25),
+        TextDim      = td,
+        TextMuted    = td:Lerp(s, 0.08),
+        KeybindText  = td:Lerp(s, 0.35),
+        InputBg      = b:Lerp(w, 0.15),
+        ErrorRed     = Color3.fromRGB(225, 78, 86),
+    }
+end
+
+local function tweenProp(inst, props, duration, style, dir)
+    local tw = TweenService:Create(
+        inst,
+        TweenInfo.new(duration or 0.14, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out),
+        props
+    )
+    tw:Play()
+    return tw
+end
+
+local function resolveGuiParent()
+    local targetParent = nil
+    if typeof(gethui) == "function" then
+        pcall(function() targetParent = gethui() end)
+    end
+    if not targetParent then
+        pcall(function()
+            local _ = CoreGui.Name
+            targetParent = CoreGui
+        end)
+    end
+    if not targetParent then
+        local lp = Players.LocalPlayer or Players.PlayerAdded:Wait()
+        targetParent = lp and (lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 15))
+    end
+    return targetParent
+end
+
+local function showVersionChooser(initialVersionId, initialRemember)
+    local Palette = buildPalette()
+    local guiParent = resolveGuiParent()
+    if not guiParent then
+        return nil, "Unable to locate UI container."
+    end
+
+    local staleGui = guiParent:FindFirstChild("HypnosisLauncherGui")
+    if staleGui then
+        pcall(function() staleGui:Destroy() end)
+    end
+
+    local selectedEntry = getVersionById(initialVersionId) or VD_VERSIONS[1]
+    local rememberChecked = (initialRemember == true)
+    local isBusy = false
+    local isClosed = false
+    local resolvedFn = nil
+    local cancelReason = nil
+    local connections = {}
+
+    local doneSignal = Instance.new("BindableEvent")
+
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "HypnosisLauncherGui"
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ScreenGui.DisplayOrder = 999999
+    ScreenGui.IgnoreGuiInset = true
+    ScreenGui.Parent = guiParent
+
+    local modalBtn = Instance.new("TextButton")
+    modalBtn.Name = "LauncherModalUnlock"
+    modalBtn.Size = UDim2.new(0, 1, 0, 1)
+    modalBtn.BackgroundTransparency = 1
+    modalBtn.BorderSizePixel = 0
+    modalBtn.Text = ""
+    modalBtn.AutoButtonColor = false
+    modalBtn.Active = false
+    modalBtn.Modal = true
+    modalBtn.ZIndex = 1
+    modalBtn.Visible = true
+    modalBtn.Parent = ScreenGui
+
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+    local winWidth = (isMobile or vp.X < 460) and math.clamp(vp.X - 24, 292, 344) or 354
+    local winHeight = 264
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Name = "LauncherFrame"
+    MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+    MainFrame.Size = UDim2.new(0, winWidth, 0, winHeight)
+    MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+    MainFrame.BackgroundColor3 = Palette.WindowBg
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Active = true
+    MainFrame.ClipsDescendants = true
+    MainFrame.ZIndex = 50
+    MainFrame.Parent = ScreenGui
+
+    local uiScale = Instance.new("UIScale", MainFrame)
+    uiScale.Scale = 0.94
+
+    local mainCorner = Instance.new("UICorner", MainFrame)
+    mainCorner.CornerRadius = UDim.new(0, 8)
+
+    local mainStroke = Instance.new("UIStroke", MainFrame)
+    mainStroke.Color = Palette.Border
+    mainStroke.Thickness = 1
+
+    -- Top Header Bar (matches hypnosisrework.lua MainFrame header)
+    local HeaderBar = Instance.new("Frame", MainFrame)
+    HeaderBar.Name = "HeaderBar"
+    HeaderBar.Size = UDim2.new(1, 0, 0, 34)
+    HeaderBar.BackgroundTransparency = 1
+    HeaderBar.ZIndex = 51
+
+    local HeaderTitle = Instance.new("TextLabel", HeaderBar)
+    HeaderTitle.Size = UDim2.new(0, 150, 1, 0)
+    HeaderTitle.Position = UDim2.new(0, 14, 0, 0)
+    HeaderTitle.BackgroundTransparency = 1
+    HeaderTitle.Font = Enum.Font.GothamBold
+    HeaderTitle.Text = "Hypnosis Launcher"
+    HeaderTitle.TextColor3 = Palette.TextActive
+    HeaderTitle.TextSize = 12
+    HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
+    HeaderTitle.ZIndex = 52
+
+    local Watermark = Instance.new("TextLabel", HeaderBar)
+    Watermark.AnchorPoint = Vector2.new(1, 0.5)
+    Watermark.Size = UDim2.new(0, 100, 0, 18)
+    Watermark.Position = UDim2.new(1, -34, 0.5, 0)
+    Watermark.BackgroundTransparency = 1
+    Watermark.Font = Enum.Font.GothamMedium
+    Watermark.Text = "gethypnosis.xyz"
+    Watermark.TextColor3 = Palette.TextDim
+    Watermark.TextSize = 9
+    Watermark.TextXAlignment = Enum.TextXAlignment.Right
+    Watermark.ZIndex = 52
+
+    local CloseBtn = Instance.new("TextButton", HeaderBar)
+    CloseBtn.AnchorPoint = Vector2.new(1, 0.5)
+    CloseBtn.Size = UDim2.new(0, 22, 0, 22)
+    CloseBtn.Position = UDim2.new(1, -8, 0.5, 0)
+    CloseBtn.BackgroundTransparency = 1
+    CloseBtn.AutoButtonColor = false
+    CloseBtn.Font = Enum.Font.GothamMedium
+    CloseBtn.Text = "×"
+    CloseBtn.TextColor3 = Palette.TextMuted
+    CloseBtn.TextSize = 14
+    CloseBtn.ZIndex = 53
+
+    -- Inner Card Container (matches UI.createCard)
+    local Card = Instance.new("Frame", MainFrame)
+    Card.Name = "LauncherCard"
+    Card.Size = UDim2.new(1, -20, 1, -44)
+    Card.Position = UDim2.new(0, 10, 0, 34)
+    Card.BackgroundColor3 = Palette.SidebarBg
+    Card.BorderSizePixel = 0
+    Card.ZIndex = 51
+
+    local cardCorner = Instance.new("UICorner", Card)
+    cardCorner.CornerRadius = UDim.new(0, 3)
+
+    local cardStroke = Instance.new("UIStroke", Card)
+    cardStroke.Color = Palette.Border
+    cardStroke.Thickness = 1
+
+    local CardHeader = Instance.new("TextLabel", Card)
+    CardHeader.Size = UDim2.new(0.55, 0, 0, 14)
+    CardHeader.Position = UDim2.new(0, 12, 0, 10)
+    CardHeader.BackgroundTransparency = 1
+    CardHeader.Font = Enum.Font.GothamBold
+    CardHeader.Text = "Select Build Version"
+    CardHeader.TextColor3 = Palette.TextDim
+    CardHeader.TextSize = 11
+    CardHeader.TextXAlignment = Enum.TextXAlignment.Left
+    CardHeader.ZIndex = 52
+
+    local ShiftHint = Instance.new("TextLabel", Card)
+    ShiftHint.AnchorPoint = Vector2.new(1, 0)
+    ShiftHint.Size = UDim2.new(0.45, -12, 0, 14)
+    ShiftHint.Position = UDim2.new(1, -12, 0, 10)
+    ShiftHint.BackgroundTransparency = 1
+    ShiftHint.Font = Enum.Font.GothamMedium
+    ShiftHint.Text = "Hold Shift to reopen"
+    ShiftHint.TextColor3 = Palette.KeybindText
+    ShiftHint.TextSize = 9
+    ShiftHint.TextXAlignment = Enum.TextXAlignment.Right
+    ShiftHint.ZIndex = 52
+
+    local Divider = Instance.new("Frame", Card)
+    Divider.Size = UDim2.new(1, -24, 0, 1)
+    Divider.Position = UDim2.new(0, 12, 0, 29)
+    Divider.BackgroundColor3 = Palette.Divider
+    Divider.BorderSizePixel = 0
+    Divider.ZIndex = 52
+
+    -- Version Option Rows
+    local optionControls = {}
+    local lastClickedId = nil
+    local lastClickAt = 0
+
+    local function getContrastCheckColor(bgColor)
+        local lum = (0.299 * bgColor.R) + (0.587 * bgColor.G) + (0.114 * bgColor.B)
+        return lum > 0.55 and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(255, 255, 255)
+    end
+
+    local LaunchBtn = Instance.new("TextButton", Card)
+    LaunchBtn.Name = "LaunchButton"
+    LaunchBtn.Size = UDim2.new(1, -24, 0, 26)
+    LaunchBtn.Position = UDim2.new(0, 12, 1, -38)
+    LaunchBtn.BackgroundColor3 = Palette.ButtonBg
+    LaunchBtn.BorderSizePixel = 0
+    LaunchBtn.AutoButtonColor = false
+    LaunchBtn.Font = Enum.Font.GothamMedium
+    LaunchBtn.Text = "Launch " .. selectedEntry.title
+    LaunchBtn.TextColor3 = Palette.TextActive
+    LaunchBtn.TextSize = 11
+    LaunchBtn.ZIndex = 53
+
+    local lbCorner = Instance.new("UICorner", LaunchBtn)
+    lbCorner.CornerRadius = UDim.new(0, 2)
+
+    local lbStroke = Instance.new("UIStroke", LaunchBtn)
+    lbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    lbStroke.Color = Palette.BorderActive
+    lbStroke.Thickness = 1
+
+    local StatusLbl = Instance.new("TextLabel", Card)
+    StatusLbl.Size = UDim2.new(1, -24, 0, 12)
+    StatusLbl.Position = UDim2.new(0, 12, 1, -12)
+    StatusLbl.BackgroundTransparency = 1
+    StatusLbl.Font = Enum.Font.GothamMedium
+    StatusLbl.Text = ""
+    StatusLbl.TextColor3 = Palette.ErrorRed
+    StatusLbl.TextSize = 9
+    StatusLbl.TextXAlignment = Enum.TextXAlignment.Center
+    StatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    StatusLbl.ZIndex = 53
+
+    local function updateSelectionVisuals(instant)
+        for i = 1, #optionControls do
+            local ctrl = optionControls[i]
+            local isSel = (ctrl.entry.id == selectedEntry.id)
+            local bgTarget = isSel and Palette.HoverBg or (ctrl.hovered and Palette.HoverBg:Lerp(Palette.ButtonBg, 0.45) or Palette.ButtonBg)
+            local strokeTarget = isSel and Palette.BorderActive:Lerp(Palette.Accent, 0.55) or (ctrl.hovered and Palette.BorderActive or Palette.Border)
+            local barTarget = isSel and Palette.Accent or Palette.Border
+            local titleTarget = isSel and Palette.TextActive or Palette.ButtonText
+            local badgeTarget = isSel and Palette.Accent or Palette.TextMuted
+            local dotBgTarget = isSel and Palette.Accent or Palette.InputBg
+            local dotStrokeTarget = isSel and Palette.Accent or Palette.Border
+
+            if instant then
+                ctrl.card.BackgroundColor3 = bgTarget
+                ctrl.stroke.Color = strokeTarget
+                ctrl.bar.BackgroundColor3 = barTarget
+                ctrl.titleLbl.TextColor3 = titleTarget
+                ctrl.badgeLbl.TextColor3 = badgeTarget
+                ctrl.dot.BackgroundColor3 = dotBgTarget
+                ctrl.dotStroke.Color = dotStrokeTarget
+            else
+                tweenProp(ctrl.card, { BackgroundColor3 = bgTarget }, 0.12)
+                tweenProp(ctrl.stroke, { Color = strokeTarget }, 0.12)
+                tweenProp(ctrl.bar, { BackgroundColor3 = barTarget }, 0.12)
+                tweenProp(ctrl.titleLbl, { TextColor3 = titleTarget }, 0.12)
+                tweenProp(ctrl.badgeLbl, { TextColor3 = badgeTarget }, 0.12)
+                tweenProp(ctrl.dot, { BackgroundColor3 = dotBgTarget }, 0.12)
+                tweenProp(ctrl.dotStroke, { Color = dotStrokeTarget }, 0.12)
+            end
+        end
+        if not isBusy then
+            LaunchBtn.Text = "Launch " .. selectedEntry.title
+        end
+    end
+
+    local function submitLaunch()
+        if isBusy or isClosed then return end
+        isBusy = true
+        StatusLbl.Text = ""
+        LaunchBtn.Text = "Downloading " .. selectedEntry.title .. "..."
+        tweenProp(LaunchBtn, { BackgroundColor3 = Palette.HoverBg }, 0.1)
+
+        writeJsonFile(LAUNCHER_FILE, {
+            version = selectedEntry.id,
+            remember = rememberChecked,
+            updatedAt = (os.time and os.time()) or math.floor(tick()),
+        })
+
+        task.spawn(function()
+            local fn, errMsg = downloadAndCompile(selectedEntry.url)
+            if isClosed then return end
+            if fn then
+                resolvedFn = fn
+                isClosed = true
+                modalBtn.Modal = false
+                for i = 1, #connections do
+                    pcall(function() connections[i]:Disconnect() end)
+                end
+                table.clear(connections)
+                pcall(function()
+                    tweenProp(uiScale, { Scale = 0.02 }, 0.11, Enum.EasingStyle.Cubic, Enum.EasingDirection.In)
+                end)
+                task.wait(0.11)
+                pcall(function() ScreenGui:Destroy() end)
+                doneSignal:Fire()
+            else
+                isBusy = false
+                if ScreenGui.Parent and not isClosed then
+                    LaunchBtn.Text = "Launch " .. selectedEntry.title
+                    tweenProp(LaunchBtn, { BackgroundColor3 = Palette.ButtonBg }, 0.12)
+                    StatusLbl.Text = tostring(errMsg or "Download failed. Retry.")
+                end
+            end
+        end)
+    end
+
+    for idx = 1, #VD_VERSIONS do
+        local entry = VD_VERSIONS[idx]
+        local rowY = 38 + (idx - 1) * 56
+
+        local optBtn = Instance.new("TextButton", Card)
+        optBtn.Name = "Option_" .. entry.id
+        optBtn.Size = UDim2.new(1, -24, 0, 48)
+        optBtn.Position = UDim2.new(0, 12, 0, rowY)
+        optBtn.BackgroundColor3 = Palette.ButtonBg
+        optBtn.BorderSizePixel = 0
+        optBtn.AutoButtonColor = false
+        optBtn.Text = ""
+        optBtn.ZIndex = 52
+
+        local oCorner = Instance.new("UICorner", optBtn)
+        oCorner.CornerRadius = UDim.new(0, 3)
+
+        local oStroke = Instance.new("UIStroke", optBtn)
+        oStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        oStroke.Color = Palette.Border
+        oStroke.Thickness = 1
+
+        local accentBar = Instance.new("Frame", optBtn)
+        accentBar.AnchorPoint = Vector2.new(0, 0.5)
+        accentBar.Size = UDim2.new(0, 3, 1, -14)
+        accentBar.Position = UDim2.new(0, 8, 0.5, 0)
+        accentBar.BackgroundColor3 = Palette.Border
+        accentBar.BorderSizePixel = 0
+        accentBar.ZIndex = 53
+        local abCorner = Instance.new("UICorner", accentBar)
+        abCorner.CornerRadius = UDim.new(1, 0)
+
+        local titleLbl = Instance.new("TextLabel", optBtn)
+        titleLbl.AnchorPoint = Vector2.new(0, 0.5)
+        titleLbl.Size = UDim2.new(0, 120, 0, 16)
+        titleLbl.Position = UDim2.new(0, 20, 0, 16)
+        titleLbl.BackgroundTransparency = 1
+        titleLbl.Font = Enum.Font.GothamBold
+        titleLbl.Text = entry.title
+        titleLbl.TextColor3 = Palette.ButtonText
+        titleLbl.TextSize = 11
+        titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        titleLbl.ZIndex = 53
+
+        local badgeLbl = Instance.new("TextLabel", optBtn)
+        badgeLbl.AnchorPoint = Vector2.new(1, 0.5)
+        badgeLbl.Size = UDim2.new(0, 60, 0, 12)
+        badgeLbl.Position = UDim2.new(1, -28, 0, 16)
+        badgeLbl.BackgroundTransparency = 1
+        badgeLbl.Font = Enum.Font.GothamBold
+        badgeLbl.Text = entry.badge
+        badgeLbl.TextColor3 = Palette.TextMuted
+        badgeLbl.TextSize = 9
+        badgeLbl.TextXAlignment = Enum.TextXAlignment.Right
+        badgeLbl.ZIndex = 53
+
+        local subLbl = Instance.new("TextLabel", optBtn)
+        subLbl.Size = UDim2.new(1, -32, 0, 14)
+        subLbl.Position = UDim2.new(0, 20, 0, 27)
+        subLbl.BackgroundTransparency = 1
+        subLbl.Font = Enum.Font.GothamMedium
+        subLbl.Text = entry.subtitle
+        subLbl.TextColor3 = Palette.TextMuted
+        subLbl.TextSize = 9
+        subLbl.TextXAlignment = Enum.TextXAlignment.Left
+        subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        subLbl.ZIndex = 53
+
+        local radioDot = Instance.new("Frame", optBtn)
+        radioDot.AnchorPoint = Vector2.new(1, 0.5)
+        radioDot.Size = UDim2.new(0, 10, 0, 10)
+        radioDot.Position = UDim2.new(1, -12, 0, 16)
+        radioDot.BackgroundColor3 = Palette.InputBg
+        radioDot.BorderSizePixel = 0
+        radioDot.ZIndex = 53
+        local rdCorner = Instance.new("UICorner", radioDot)
+        rdCorner.CornerRadius = UDim.new(1, 0)
+        local rdStroke = Instance.new("UIStroke", radioDot)
+        rdStroke.Color = Palette.Border
+        rdStroke.Thickness = 1
+
+        local ctrl = {
+            entry = entry,
+            card = optBtn,
+            stroke = oStroke,
+            bar = accentBar,
+            titleLbl = titleLbl,
+            badgeLbl = badgeLbl,
+            dot = radioDot,
+            dotStroke = rdStroke,
+            hovered = false,
+        }
+        table.insert(optionControls, ctrl)
+
+        table.insert(connections, optBtn.MouseEnter:Connect(function()
+            ctrl.hovered = true
+            updateSelectionVisuals(false)
+        end))
+        table.insert(connections, optBtn.MouseLeave:Connect(function()
+            ctrl.hovered = false
+            updateSelectionVisuals(false)
+        end))
+        table.insert(connections, optBtn.MouseButton1Click:Connect(function()
+            if isBusy or isClosed then return end
+            local now = os.clock()
+            local isDouble = (lastClickedId == entry.id) and ((now - lastClickAt) <= 0.35)
+            lastClickedId = entry.id
+            lastClickAt = now
+            selectedEntry = entry
+            StatusLbl.Text = ""
+            updateSelectionVisuals(false)
+            if isDouble then
+                submitLaunch()
+            end
+        end))
+    end
+
+    -- 'Remember Option' Checkbox Row
+    local RememberRow = Instance.new("TextButton", Card)
+    RememberRow.Name = "RememberOptionRow"
+    RememberRow.Size = UDim2.new(1, -24, 0, 22)
+    RememberRow.Position = UDim2.new(0, 12, 0, 152)
+    RememberRow.BackgroundTransparency = 1
+    RememberRow.AutoButtonColor = false
+    RememberRow.Text = ""
+    RememberRow.ZIndex = 52
+
+    local CheckBox = Instance.new("Frame", RememberRow)
+    CheckBox.AnchorPoint = Vector2.new(0, 0.5)
+    CheckBox.Size = UDim2.new(0, 13, 0, 13)
+    CheckBox.Position = UDim2.new(0, 0, 0.5, 0)
+    CheckBox.BackgroundColor3 = Palette.InputBg
+    CheckBox.BorderSizePixel = 0
+    CheckBox.ZIndex = 53
+    local cbCorner = Instance.new("UICorner", CheckBox)
+    cbCorner.CornerRadius = UDim.new(0, 2)
+    local cbStroke = Instance.new("UIStroke", CheckBox)
+    cbStroke.Color = Palette.Border
+    cbStroke.Thickness = 1
+
+    local CheckMark = Instance.new("TextLabel", CheckBox)
+    CheckMark.Size = UDim2.new(1, 0, 1, 0)
+    CheckMark.BackgroundTransparency = 1
+    CheckMark.Font = Enum.Font.GothamBold
+    CheckMark.Text = "✓"
+    CheckMark.TextColor3 = getContrastCheckColor(Palette.Accent)
+    CheckMark.TextSize = 10
+    CheckMark.TextTransparency = 1
+    CheckMark.ZIndex = 54
+
+    local RememberLbl = Instance.new("TextLabel", RememberRow)
+    RememberLbl.Size = UDim2.new(0.6, 0, 1, 0)
+    RememberLbl.Position = UDim2.new(0, 20, 0, 0)
+    RememberLbl.BackgroundTransparency = 1
+    RememberLbl.Font = Enum.Font.GothamMedium
+    RememberLbl.Text = "Remember Option"
+    RememberLbl.TextColor3 = Palette.ButtonText
+    RememberLbl.TextSize = 10
+    RememberLbl.TextXAlignment = Enum.TextXAlignment.Left
+    RememberLbl.ZIndex = 53
+
+    local RememberHint = Instance.new("TextLabel", RememberRow)
+    RememberHint.AnchorPoint = Vector2.new(1, 0.5)
+    RememberHint.Size = UDim2.new(0.4, -4, 1, 0)
+    RememberHint.Position = UDim2.new(1, 0, 0.5, 0)
+    RememberHint.BackgroundTransparency = 1
+    RememberHint.Font = Enum.Font.GothamMedium
+    RememberHint.Text = "Skip prompt next run"
+    RememberHint.TextColor3 = Palette.KeybindText
+    RememberHint.TextSize = 9
+    RememberHint.TextXAlignment = Enum.TextXAlignment.Right
+    RememberHint.ZIndex = 53
+
+    local function updateRememberVisual(instant)
+        local boxBg = rememberChecked and Palette.Accent or Palette.InputBg
+        local boxStroke = rememberChecked and Palette.Accent or Palette.BorderActive
+        local markTrans = rememberChecked and 0 or 1
+        local textCol = rememberChecked and Palette.TextActive or Palette.ButtonText
+        if instant then
+            CheckBox.BackgroundColor3 = boxBg
+            cbStroke.Color = boxStroke
+            CheckMark.TextTransparency = markTrans
+            RememberLbl.TextColor3 = textCol
+        else
+            tweenProp(CheckBox, { BackgroundColor3 = boxBg }, 0.12)
+            tweenProp(cbStroke, { Color = boxStroke }, 0.12)
+            tweenProp(CheckMark, { TextTransparency = markTrans }, 0.1)
+            tweenProp(RememberLbl, { TextColor3 = textCol }, 0.12)
+        end
+    end
+
+    table.insert(connections, RememberRow.MouseButton1Click:Connect(function()
+        if isBusy or isClosed then return end
+        rememberChecked = not rememberChecked
+        updateRememberVisual(false)
+    end))
+
+    -- Launch Button Hover & Click
+    table.insert(connections, LaunchBtn.MouseEnter:Connect(function()
+        if not isBusy then
+            tweenProp(LaunchBtn, { BackgroundColor3 = Palette.HoverBg }, 0.1)
+            tweenProp(lbStroke, { Color = Palette.BorderActive:Lerp(Palette.Accent, 0.35) }, 0.1)
+        end
+    end))
+    table.insert(connections, LaunchBtn.MouseLeave:Connect(function()
+        if not isBusy then
+            tweenProp(LaunchBtn, { BackgroundColor3 = Palette.ButtonBg }, 0.1)
+            tweenProp(lbStroke, { Color = Palette.BorderActive }, 0.1)
+        end
+    end))
+    table.insert(connections, LaunchBtn.MouseButton1Click:Connect(submitLaunch))
+
+    local function closeLauncherCancelled()
+        if isClosed or isBusy then return end
+        isClosed = true
+        modalBtn.Modal = false
+        cancelReason = "Launch cancelled by user."
+        for i = 1, #connections do
+            pcall(function() connections[i]:Disconnect() end)
+        end
+        table.clear(connections)
+        task.spawn(function()
+            pcall(function()
+                tweenProp(uiScale, { Scale = 0.02 }, 0.11, Enum.EasingStyle.Cubic, Enum.EasingDirection.In)
+            end)
+            task.wait(0.11)
+            pcall(function() ScreenGui:Destroy() end)
+            doneSignal:Fire()
+        end)
+    end
+
+    table.insert(connections, CloseBtn.MouseEnter:Connect(function()
+        tweenProp(CloseBtn, { TextColor3 = Palette.TextActive }, 0.1)
+    end))
+    table.insert(connections, CloseBtn.MouseLeave:Connect(function()
+        tweenProp(CloseBtn, { TextColor3 = Palette.TextMuted }, 0.1)
+    end))
+    table.insert(connections, CloseBtn.MouseButton1Click:Connect(closeLauncherCancelled))
+
+    -- Header Drag Support (Mouse & Touch)
+    local isDragging = false
+    local dragInput = nil
+    local dragStartPos = nil
+    local frameStartPos = nil
+
+    table.insert(connections, HeaderBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isDragging = true
+            dragInput = input
+            dragStartPos = input.Position
+            frameStartPos = MainFrame.Position
+        end
+    end))
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+        if not isDragging then return end
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStartPos
+            MainFrame.Position = UDim2.new(
+                frameStartPos.X.Scale,
+                frameStartPos.X.Offset + delta.X,
+                frameStartPos.Y.Scale,
+                frameStartPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isDragging = false
+            dragInput = nil
+        end
+    end))
+
+    -- Keyboard Shortcuts (Enter launches, Escape closes)
+    table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or isClosed then return end
+        if input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
+            submitLaunch()
+        elseif input.KeyCode == Enum.KeyCode.Escape then
+            closeLauncherCancelled()
+        end
+    end))
+
+    updateSelectionVisuals(true)
+    updateRememberVisual(true)
+    tweenProp(uiScale, { Scale = 1.0 }, 0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+    doneSignal.Event:Wait()
+    pcall(function() doneSignal:Destroy() end)
+    return resolvedFn, cancelReason
+end
+
+-- ============================================================================
+-- TARGET RESOLUTION & ENTRY POINT
+-- ============================================================================
+local placeId = game.PlaceId
+
+if VIOLENCE_DISTRICT_PLACE_IDS[placeId] then
+    local holdShift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+        or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+    local savedPref = readJsonFile(LAUNCHER_FILE)
+    local savedEntry = savedPref and getVersionById(savedPref.version)
+
+    if not holdShift and savedPref and savedPref.remember == true and savedEntry then
+        print("[Hypnosis] Remembered version: " .. savedEntry.title .. ". Downloading...")
+        local fn, errMsg = downloadAndCompile(savedEntry.url)
+        if fn then
+            print("[Hypnosis] Script loaded successfully. Executing...")
+            fn()
+            return
+        end
+        warn("[Hypnosis] Remembered launch failed (" .. tostring(errMsg) .. "). Opening launcher...")
+    end
+
+    local defaultVersionId = (savedEntry and savedEntry.id) or VD_VERSIONS[1].id
+    local defaultRemember = (savedPref and savedPref.remember == true) or false
+    local chosenFn, errReason = showVersionChooser(defaultVersionId, defaultRemember)
+    if chosenFn then
+        print("[Hypnosis] Script loaded successfully. Executing...")
+        chosenFn()
+    elseif errReason then
+        print("[Hypnosis] " .. tostring(errReason))
+    end
     return
 end
 
-if G.AllHackHub then pcall(function() G.AllHackHub:Destroy() end) end
+local gameId = game.GameId
+local url = SCRIPTS[placeId] or GAME_SCRIPTS[gameId]
+if not url then
+    if workspace:FindFirstChild("FavoriteRoomHighlightMock") then
+        url = BASE .. "blair.lua"
+        print("[Hypnosis] Game Detected: Blair")
+    elseif workspace:FindFirstChild("Packanack Lodge") or workspace:FindFirstChild("InGameHousing") then
+        url = BASE .. "1981.lua"
+        print("[Hypnosis] Game Detected: 1981")
+    elseif workspace:FindFirstChild("Balls") and (workspace:FindFirstChild("Alive") or workspace:FindFirstChild("Dead")) then
+        url = BASE .. "bladeball.lua"
+        print("[Hypnosis] Game Detected: Blade Ball")
+    elseif workspace:FindFirstChild("ChessTables") then
+        url = BASE .. "chessblox.lua"
+        print("[Hypnosis] Game Detected: ChessBlox")
+    else
+        local player = Players.LocalPlayer
+        local coinBags = player and player:FindFirstChild("PlayerGui")
+            and player.PlayerGui:FindFirstChild("MainGUI")
+            and player.PlayerGui.MainGUI:FindFirstChild("Game")
+            and player.PlayerGui.MainGUI.Game:FindFirstChild("CoinBags")
 
----------------------------------------------------------------- bahasa
-local TXT = {
-    en = {games = "All games", this = "This game", universal = "Universal", favs = "Favourites", tools = "Tools", settings = "Settings",
-          search = "Search scripts...", nokey = "No key", sort_best = "Best", sort_az = "A-Z", run = "Run", loading = "Loading...",
-          none = "Nothing found.", favempty = "No favourites yet. Tap the star on a script.", running = "Running: {1}",
-          fail_load = "Script could not load: {1}", fail_run = "Script error: {1}", no_exec = "This executor has no loadstring.",
-          scripts = "{1} scripts", accent = "Accent colour", togglekey = "Hide/show key", rejoin = "Rejoin this server", hop = "Join another server",
-          awake = "Anti-AFK", wait = "Teleporting...", tfail = "Teleport failed.", not_found = "Game not in the list yet - pick one in All games.",
-          proven = "worked for players", old = "may not work", nokey_tag = "no key", ownkey = "own key"},
-    id = {games = "Semua game", this = "Game ini", universal = "Universal", favs = "Favorit", tools = "Alat", settings = "Pengaturan",
-          search = "Cari skrip...", nokey = "Tanpa key", sort_best = "Terbaik", sort_az = "A-Z", run = "Jalankan", loading = "Memuat...",
-          none = "Tidak ditemukan.", favempty = "Belum ada favorit. Ketuk bintang pada skrip.", running = "Menjalankan: {1}",
-          fail_load = "Skrip gagal dimuat: {1}", fail_run = "Error skrip: {1}", no_exec = "Executor ini tidak punya loadstring.",
-          scripts = "{1} skrip", accent = "Warna aksen", togglekey = "Tombol sembunyi/tampil", rejoin = "Masuk ulang server ini", hop = "Pindah server lain",
-          awake = "Anti-AFK", wait = "Berpindah...", tfail = "Teleport gagal.", not_found = "Game belum ada di daftar - pilih di Semua game.",
-          proven = "berhasil untuk pemain", old = "mungkin tidak jalan", nokey_tag = "tanpa key", ownkey = "key sendiri"},
-}
-local LANG = "en"
-pcall(function() if tostring(LP.LocaleId or ""):sub(1, 2):lower() == "id" then LANG = "id" end end)
-local function t(k, a)
-    local s = (TXT[LANG] and TXT[LANG][k]) or TXT.en[k] or k
-    if a ~= nil then s = s:gsub("{1}", function() return tostring(a) end) end
-    return s
-end
-
----------------------------------------------------------------- UI helpers
-local rgb = Color3.fromRGB
-local C = {bg = rgb(13, 16, 23), panel = rgb(22, 27, 37), panel2 = rgb(28, 34, 46), side = rgb(18, 22, 31), line = rgb(30, 39, 53),
-           text = rgb(232, 238, 247), muted = rgb(135, 150, 171), ok = rgb(34, 197, 94), warn = rgb(245, 158, 11), bad = rgb(239, 68, 68),
-           white = Color3.new(1, 1, 1), star_off = rgb(62, 76, 97)}
-local ACC = {blue = rgb(59, 130, 246), purple = rgb(147, 51, 234), red = rgb(220, 38, 38), green = rgb(21, 128, 61),
-             orange = rgb(234, 88, 12), pink = rgb(219, 39, 119)}
-local ACC_ORDER = {"blue", "purple", "red", "green", "orange", "pink"}
-local accent = fread("accent.txt")
-if not ACC[accent] then accent = "blue" end
-local BOLD, REG = Enum.Font.GothamBold, Enum.Font.Gotham
-
-local PHONE = false
-pcall(function()
-    local v = workspace.CurrentCamera.ViewportSize
-    PHONE = UIS.TouchEnabled and (not UIS.KeyboardEnabled or math.min(v.X, v.Y) < 500)
-end)
-
-local function new(class, props, kids)
-    local o = Instance.new(class)
-    for k, v in pairs(props or {}) do if k ~= "Parent" then o[k] = v end end
-    for _, kid in ipairs(kids or {}) do kid.Parent = o end
-    if props and props.Parent then o.Parent = props.Parent end
-    return o
-end
-local function corner(r) return new("UICorner", {CornerRadius = UDim.new(0, r)}) end
-local function stroke(col, th) return new("UIStroke", {Color = col or C.line, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}) end
-local function pad(a, r, b, l)
-    return new("UIPadding", {PaddingTop = UDim.new(0, a), PaddingRight = UDim.new(0, r or a), PaddingBottom = UDim.new(0, b or a), PaddingLeft = UDim.new(0, l or r or a)})
-end
-local function label(p)
-    p.BackgroundTransparency = 1
-    p.Font = p.Font or REG
-    p.TextSize = p.TextSize or 14
-    p.TextColor3 = p.TextColor3 or C.text
-    p.TextXAlignment = p.TextXAlignment or Enum.TextXAlignment.Left
-    return new("TextLabel", p)
-end
-
-local gui = new("ScreenGui", {Name = "AllHackHub", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                              IgnoreGuiInset = true, DisplayOrder = 999})
-pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
-local parent
-pcall(function() parent = gethui and gethui() end)
-if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
-gui.Parent = parent or LP:WaitForChild("PlayerGui")
-G.AllHackHub = gui
-
--- semua koneksi event lewat sini: diputus otomatis saat gui dihancurkan (perbaikan kebocoran di 2.4)
-local conns = {}
-local function bind(signal, fn)
-    local c = signal:Connect(fn)
-    table.insert(conns, c)
-    return c
-end
-gui.Destroying:Connect(function()
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    table.clear(conns)
-end)
-
--- warna aksen: objek yang memakainya didaftarkan, tidak perlu menebak lewat nilai warna
-local bound = {}
-local function accented(obj, prop)
-    table.insert(bound, {obj, prop})
-    obj[prop] = ACC[accent]
-    return obj
-end
-local function setAccent(name)
-    accent = name
-    fwrite("accent.txt", name)
-    for i = #bound, 1, -1 do
-        local b = bound[i]
-        if b[1]:IsDescendantOf(gui) then b[1][b[2]] = ACC[name] else table.remove(bound, i) end
-    end
-end
-
-local function button(text, props, primary)
-    props = props or {}
-    props.Text = text
-    props.Font = BOLD
-    props.TextSize = props.TextSize or 14
-    props.TextColor3 = C.white
-    props.AutoButtonColor = false
-    props.BackgroundColor3 = C.panel2
-    local b = new("TextButton", props, {corner(8)})
-    if primary then accented(b, "BackgroundColor3") end
-    return b
-end
-
-local function draggable(handle, target, onTap)
-    local dragging, moved, start, startPos = false, false, nil, nil
-    bind(handle.InputBegan, function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, moved, start, startPos = true, false, i.Position, target.Position
-        end
-    end)
-    bind(UIS.InputChanged, function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - start
-            if d.Magnitude > 6 then moved = true end
-            if moved then
-                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-            end
-        end
-    end)
-    bind(UIS.InputEnded, function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
-            dragging = false
-            if not moved and onTap then onTap() end
-        end
-    end)
-end
-
----------------------------------------------------------------- window
-local W, H, SB = 640, 420, 140
-local win = new("Frame", {Parent = gui, Size = UDim2.fromOffset(W, H), Position = UDim2.fromScale(0.5, 0.5),
-                          AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true},
-                  {corner(14), stroke(C.line)})
-local scale = new("UIScale", {Parent = win})
-local function rescale()
-    local cam = workspace.CurrentCamera
-    local v = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    scale.Scale = math.clamp(math.min((v.X - 16) / W, (v.Y - 16) / H), 0.5, PHONE and 1.0 or 1.3)
-end
-rescale()
-pcall(function() bind(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), rescale) end)
-
-local header = new("Frame", {Parent = win, Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = C.side, BorderSizePixel = 0})
-label({Parent = header, Text = "AllHack Hub", Font = BOLD, TextSize = 16, Size = UDim2.new(0, 160, 1, 0), Position = UDim2.fromOffset(16, 0)})
-label({Parent = header, Text = "v" .. VERSION .. (DEMO and " demo" or ""), TextSize = 11, TextColor3 = C.muted, Size = UDim2.new(0, 60, 1, 0), Position = UDim2.fromOffset(112, 2)})
-draggable(header, win)
-
-local bubble = new("TextButton", {Parent = gui, Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0, 18, 0.5, -20),
-                                  Text = "AH", Font = BOLD, TextSize = 14, TextColor3 = C.white, AutoButtonColor = false, Visible = false},
-                   {corner(20)})
-accented(bubble, "BackgroundColor3")
-local function showWindow(on) win.Visible = on; bubble.Visible = not on end
-draggable(bubble, bubble, function() showWindow(true) end)   -- klik hanya jika tidak digeser
-
-local function headBtn(txt, x, col)
-    local b = button(txt, {Parent = header, Size = UDim2.fromOffset(30, 28), Position = UDim2.new(1, x, 0, 8), TextSize = 16})
-    if col then b.BackgroundColor3 = col end
-    return b
-end
-local closeBtn = headBtn("×", -40, rgb(127, 29, 29))
-local minBtn = headBtn("–", -76)
-minBtn.MouseButton1Click:Connect(function() showWindow(false) end)
-closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
-
-local TOGGLE_KEYS = {"Insert", "RightShift", "RightControl", "Home", "End"}
-local TOGGLE = fread("toggle.txt")
-if not table.find(TOGGLE_KEYS, TOGGLE) then TOGGLE = "Insert" end
-bind(UIS.InputBegan, function(input, typing)
-    if not typing and input.KeyCode == Enum.KeyCode[TOGGLE] then showWindow(not win.Visible) end
-end)
-
-local toast = new("TextLabel", {Parent = win, Text = "", TextSize = 13, Font = BOLD, Size = UDim2.new(1, -40, 0, 32),
-                                Position = UDim2.new(0, 20, 1, 40), TextColor3 = C.text, TextWrapped = true,
-                                BackgroundColor3 = C.panel, ZIndex = 20}, {corner(10), stroke(C.line)})
-local toastN = 0
-local function notify(text, col, secs)
-    if not gui.Parent then return end
-    toastN += 1
-    local me = toastN
-    toast.Text, toast.TextColor3 = text, col or C.text
-    TweenService:Create(toast, TweenInfo.new(0.2), {Position = UDim2.new(0, 20, 1, -42)}):Play()
-    task.delay(secs or 3, function()
-        if me == toastN and gui.Parent then TweenService:Create(toast, TweenInfo.new(0.25), {Position = UDim2.new(0, 20, 1, 40)}):Play() end
-    end)
-end
-
----------------------------------------------------------------- daftar game + deteksi
-local function norm(s) return (tostring(s or ""):lower():gsub("[^%w]", "")) end
-local GAMEID = tostring(game.GameId)
-local PICKS = jread("places.json")
-local HERE, UNIVERSAL
-local function detect()
-    for _, g in ipairs(INDEX.games) do if g.u and tonumber(g.u) == game.GameId then return g end end
-    for _, g in ipairs(INDEX.games) do
-        for _, p in ipairs(g.p or {}) do
-            if tonumber(p) == game.PlaceId or tonumber(p) == game.GameId then return g end
-        end
-    end
-    for _, g in ipairs(INDEX.games) do if PICKS[GAMEID] == g.s then return g end end
-    local placeName = ""
-    pcall(function() placeName = MarketplaceService:GetProductInfo(game.PlaceId).Name end)
-    local pn, best, bestLen = norm(placeName), nil, 0
-    if pn == "" then return nil end
-    for _, g in ipairs(INDEX.games) do
-        local gn = norm(g.n)
-        if #gn >= 4 and #gn > bestLen and pn:find(gn, 1, true) then best, bestLen = g, #gn end
-    end
-    return best
-end
-HERE = detect()
-if DEMO and not HERE then HERE = INDEX.games[1] end
-for _, g in ipairs(INDEX.games) do if g.s == INDEX.universal then UNIVERSAL = g end end
-
-local cache = {}
-local function scriptsOf(g)
-    if DEMO then return DEMO_SCRIPTS[g.s] or {} end
-    if not cache[g.s] then
-        local url = SITE .. "/hubdata/g/" .. g.s .. ".json?v=" .. tostring(INDEX.v or "")
-        local d = getJSON(url)
-        if not (d and type(d.s) == "table") then
-            task.wait(1.5)
-            d = getJSON(url)
-            if not (d and type(d.s) == "table") then return {} end   -- tidak di-cache: dicoba lagi lain kali
-        end
-        cache[g.s] = d.s
-    end
-    return cache[g.s]
-end
-
-local function codeId(s)
-    if not s.id then
-        local c, h = tostring(s.c or ""), 5381
-        for i = 1, #c, math.max(1, #c // 400) do h = (h * 33 + c:byte(i)) % 4294967296 end
-        s.id = string.format("%08x%d", h, #c)
-    end
-    return s.id
-end
-local function proven(s) return type(s.w) == "table" and not s.old and (tonumber(s.w[2]) or 0) > 0 end
-local function ordered(all)
-    local pos, out = {}, {}
-    for i, s in ipairs(all) do pos[s] = i; out[i] = s end
-    table.sort(out, function(a, b)
-        local ta, tb = a.top and 0 or 1, b.top and 0 or 1
-        if ta ~= tb then return ta < tb end
-        local oa, ob = a.old and 1 or 0, b.old and 1 or 0
-        if oa ~= ob then return oa < ob end
-        return pos[a] < pos[b]
-    end)
-    return out
-end
-
--- favorit & terakhir dipakai: {"<game>": [{t, h, at}]}
-local function jlists(name)
-    local out = {}
-    for slug, list in pairs(jread(name)) do
-        local good = {}
-        for _, r in ipairs(type(list) == "table" and list or {}) do
-            if type(r) == "table" and type(r.t) == "string" and type(r.h) == "string" then table.insert(good, r) end
-        end
-        if good[1] then out[slug] = good end
-    end
-    return out
-end
-local FAV, RECENT = jlists("fav.json"), jlists("recent.json")
-local function indexIn(list, s)
-    for i, r in ipairs(list or {}) do if r.h == codeId(s) then return i end end
-end
-local function findIn(all, r)
-    for _, s in ipairs(all) do if codeId(s) == r.h then return s end end
-    for _, s in ipairs(all) do if tostring(s.t) == r.t then r.h = codeId(s) return s end end
-end
-local function remember(store, file, slug, s, max)
-    local list = type(store[slug]) == "table" and store[slug] or {}
-    local i = indexIn(list, s)
-    if i then table.remove(list, i) end
-    table.insert(list, 1, {t = tostring(s.t), h = codeId(s), at = os.time()})
-    while #list > max do table.remove(list) end
-    store[slug] = list
-    jwrite(file, store)
-end
-local function forget(store, file, slug, s)
-    local i = indexIn(store[slug], s)
-    if not i then return end
-    table.remove(store[slug], i)
-    if #store[slug] == 0 then store[slug] = nil end
-    jwrite(file, store)
-end
-
----------------------------------------------------------------- menjalankan skrip
-local function runScript(s, slug)
-    local ls = loadstring or load
-    if not ls then notify(t("no_exec"), C.bad) return end
-    local fn, err = ls(tostring(s.c or ""))
-    if not fn then notify(t("fail_load", tostring(err):sub(1, 60)), C.bad, 5) return end
-    remember(RECENT, "recent.json", slug, s, 6)
-    if slug ~= INDEX.universal and (not HERE or slug ~= HERE.s) then   -- game yang belum dikenal: ingat pilihan ini
-        PICKS[GAMEID] = slug
-        jwrite("places.json", PICKS)
-    end
-    notify(t("running", tostring(s.t):sub(1, 40)), C.ok)
-    task.spawn(function()
-        local ok, e = pcall(fn)
-        if not ok then notify(t("fail_run", tostring(e):sub(1, 70)), C.bad, 5) end
-    end)
-end
-
----------------------------------------------------------------- layout utama
-local side = new("Frame", {Parent = win, Size = UDim2.new(0, SB, 1, -44), Position = UDim2.fromOffset(0, 44),
-                           BackgroundColor3 = C.side, BorderSizePixel = 0})
-new("UIListLayout", {Parent = side, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
-pad(8).Parent = side
-local main = new("Frame", {Parent = win, Size = UDim2.new(1, -SB, 1, -44), Position = UDim2.fromOffset(SB, 44), BackgroundTransparency = 1})
-
-local search = new("TextBox", {Parent = main, Size = UDim2.new(1, -196, 0, 32), Position = UDim2.fromOffset(10, 8), Text = "",
-                               PlaceholderText = t("search"), PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = REG, TextSize = 13,
-                               BackgroundColor3 = C.panel2, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left},
-                       {corner(8), pad(0, 10)})
-local keyBtn = button(t("nokey"), {Parent = main, Size = UDim2.fromOffset(80, 32), Position = UDim2.new(1, -176, 0, 8), TextSize = 12})
-local sortBtn = button(t("sort_best"), {Parent = main, Size = UDim2.fromOffset(80, 32), Position = UDim2.new(1, -90, 0, 8), TextSize = 12})
-local list = new("ScrollingFrame", {Parent = main, Size = UDim2.new(1, -20, 1, -58), Position = UDim2.fromOffset(10, 50), BackgroundTransparency = 1,
-                                    BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y})
-accented(list, "ScrollBarImageColor3")
-new("UIListLayout", {Parent = list, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
-
-local state = {mode = "game", current = HERE or UNIVERSAL, noKey = false, sort = "best"}
-local drawN, order = 0, 0
-local tabs = {}
-
-local function clearList()
-    drawN += 1
-    order = 0
-    list.CanvasPosition = Vector2.zero
-    for _, c in ipairs(list:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-    return drawN
-end
-local function msg(str, col, h)
-    order += 1
-    return label({Parent = list, Text = str, TextColor3 = col or C.muted, TextWrapped = true, Size = UDim2.new(1, -6, 0, h or 36), LayoutOrder = order})
-end
-
-local function matches(text, q)
-    local hay = tostring(text):lower()
-    for w in q:lower():gmatch("%S+") do if not hay:find(w, 1, true) then return false end end
-    return true
-end
-
-local function scriptRow(s, slug, gameName)
-    order += 1
-    local row = new("Frame", {Parent = list, Size = UDim2.new(1, -6, 0, 54), BackgroundColor3 = C.panel, BorderSizePixel = 0, LayoutOrder = order}, {corner(10)})
-    label({Parent = row, Text = tostring(s.t or "Script"), Font = BOLD, Size = UDim2.new(1, -150, 0, 20), Position = UDim2.fromOffset(12, 7),
-           TextTruncate = Enum.TextTruncate.AtEnd})
-    local bits = {}
-    if gameName then table.insert(bits, gameName) end
-    if s.old then table.insert(bits, "! " .. t("old")) elseif proven(s) then table.insert(bits, "✓ " .. t("proven")) end
-    table.insert(bits, s.k and t("nokey_tag") or t("ownkey"))
-    if s.by and s.by ~= "" then table.insert(bits, tostring(s.by)) end
-    label({Parent = row, Text = table.concat(bits, "  ·  "), TextSize = 11, Size = UDim2.new(1, -150, 0, 18), Position = UDim2.fromOffset(12, 28),
-           TextColor3 = s.old and C.warn or (proven(s) and C.ok or C.muted), TextTruncate = Enum.TextTruncate.AtEnd})
-    local star = new("TextButton", {Parent = row, Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -124, 0.5, -17), Text = "★", Font = BOLD,
-                                    TextSize = 20, BackgroundTransparency = 1, AutoButtonColor = false})
-    local function paintStar() star.TextColor3 = indexIn(FAV[slug], s) and C.warn or C.star_off end
-    paintStar()
-    star.MouseButton1Click:Connect(function()
-        if indexIn(FAV[slug], s) then forget(FAV, "fav.json", slug, s) else remember(FAV, "fav.json", slug, s, 30) end
-        paintStar()
-    end)
-    local run = button(t("run"), {Parent = row, Size = UDim2.fromOffset(78, 34), Position = UDim2.new(1, -86, 0.5, -17)}, true)
-    run.MouseButton1Click:Connect(function() runScript(s, slug) end)
-end
-
-local function gameRow(g)
-    order += 1
-    local b = new("TextButton", {Parent = list, Size = UDim2.new(1, -6, 0, 40), BackgroundColor3 = C.panel, Text = "", AutoButtonColor = false,
-                                 LayoutOrder = order}, {corner(10)})
-    label({Parent = b, Text = g.s == INDEX.universal and t("universal") or tostring(g.n), Font = BOLD, Size = UDim2.new(1, -130, 1, 0),
-           Position = UDim2.fromOffset(12, 0), TextTruncate = Enum.TextTruncate.AtEnd})
-    label({Parent = b, Text = t("scripts", tostring(g.c or 0)), TextSize = 12, TextColor3 = C.muted, Size = UDim2.new(0, 110, 1, 0),
-           Position = UDim2.new(1, -120, 0, 0), TextXAlignment = Enum.TextXAlignment.Right})
-    b.MouseEnter:Connect(function() b.BackgroundColor3 = C.panel2 end)
-    b.MouseLeave:Connect(function() b.BackgroundColor3 = C.panel end)
-    b.MouseButton1Click:Connect(function()
-        state.current, state.mode = g, "game"
-        search.Text = ""
-        if tabs.refresh then tabs.refresh() end
-    end)
-end
-
-local function sortedHits(src, q)
-    local out = {}
-    for _, s in ipairs(src) do
-        if (not state.noKey or s.k == true) and (q == "" or matches(tostring(s.t) .. " " .. tostring(s.by or ""), q)) then table.insert(out, s) end
-    end
-    if state.sort == "az" then
-        table.sort(out, function(a, b) return norm(a.t) < norm(b.t) end)
-    end
-    return out
-end
-
-local function showScripts(g, q)
-    local me = clearList()
-    if not g then msg(t("not_found"), C.warn, 40) return end
-    msg(t("loading"))
-    local all = ordered(scriptsOf(g))
-    if me ~= drawN then return end
-    me = clearList()
-    if g == state.current and not HERE and g ~= UNIVERSAL then msg(t("not_found"), C.warn, 40) end
-    local hits = sortedHits(all, q)
-    if #hits == 0 then msg(t("none")) return end
-    for i, s in ipairs(hits) do
-        if i > 200 then break end
-        scriptRow(s, g.s)
-        if i % 12 == 0 then task.wait(); if me ~= drawN then return end end
-    end
-end
-
-local function showGames(q)
-    local me = clearList()
-    local n = 0
-    for _, g in ipairs(INDEX.games) do
-        if (not state.noKey or (g.k or 0) > 0) and (q == "" or matches(g.n .. (g.s == INDEX.universal and " " .. t("universal") or ""), q)) then
-            n += 1
-            if n > 150 then break end
-            gameRow(g)
-            if n % 25 == 0 then task.wait(); if me ~= drawN then return end end
-        end
-    end
-    if n == 0 then msg(t("none")) end
-end
-
-local function showFavs(q)
-    local me = clearList()
-    msg(t("loading"))
-    local rows = {}
-    for _, g in ipairs(INDEX.games) do
-        if type(FAV[g.s]) == "table" and #FAV[g.s] > 0 then
-            local all = scriptsOf(g)
-            if me ~= drawN then return end
-            for _, r in ipairs(FAV[g.s]) do
-                local s = findIn(all, r)
-                if s then table.insert(rows, {s = s, g = g}) end
-            end
-        end
-    end
-    me = clearList()
-    local n = 0
-    for _, x in ipairs(rows) do
-        if (not state.noKey or x.s.k == true) and (q == "" or matches(tostring(x.s.t) .. " " .. x.g.n, q)) then
-            n += 1
-            scriptRow(x.s, x.g.s, x.g.s == INDEX.universal and t("universal") or tostring(x.g.n))
-        end
-    end
-    if n == 0 then msg(t(#rows == 0 and "favempty" or "none"), nil, 40) end
-end
-
----------------------------------------------------------------- alat
-local TOOLS = type(G.AllHackTools) == "table" and G.AllHackTools or {}
-G.AllHackTools = TOOLS
-local function setAwake(on)
-    if TOOLS.idle then pcall(function() TOOLS.idle:Disconnect() end); TOOLS.idle = nil end
-    if on then
-        pcall(function()
-            local vu = game:GetService("VirtualUser")
-            TOOLS.idle = LP.Idled:Connect(function() pcall(function() vu:CaptureController(); vu:ClickButton2(Vector2.new()) end) end)
-        end)
-    end
-    fwrite("awake.txt", TOOLS.idle and "1" or "0")
-    return TOOLS.idle ~= nil
-end
-if fread("awake.txt") == "1" then setAwake(true) end
-
-local moving = false
-local function teleportTo(other)
-    if moving then return end
-    moving = true
-    notify(t("wait"), C.text, 8)
-    local ok = pcall(function()
-        local TS = game:GetService("TeleportService")
-        if not other then
-            if #Players:GetPlayers() > 1 then TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) else TS:Teleport(game.PlaceId, LP) end
+        if coinBags then
+            url = BASE .. "murdermystery2.lua"
+            print("[Hypnosis] Game Detected: Murder Mystery 2")
+        else
+            warn("[Hypnosis] No script found for PlaceId: " .. tostring(placeId))
             return
         end
-        local d = getJSON("https://games.roblox.com/v1/games/" .. string.format("%d", game.PlaceId) .. "/servers/Public?limit=100&excludeFullGames=true")
-        local free = {}
-        for _, s in ipairs(type(d) == "table" and type(d.data) == "table" and d.data or {}) do
-            local n, max = tonumber(s.playing), tonumber(s.maxPlayers)
-            if type(s.id) == "string" and s.id ~= game.JobId and n and max and n < max then table.insert(free, s.id) end
-        end
-        if #free > 0 then TS:TeleportToPlaceInstance(game.PlaceId, free[Random.new():NextInteger(1, #free)], LP) else TS:Teleport(game.PlaceId, LP) end
-    end)
-    if not ok then notify(t("tfail"), C.warn, 5) end
-    task.delay(15, function() moving = false end)
-end
-
-local function toolRow(titleKey, fn, getState)
-    order += 1
-    local row = new("TextButton", {Parent = list, Size = UDim2.new(1, -6, 0, 46), BackgroundColor3 = C.panel, Text = "", AutoButtonColor = false,
-                                   LayoutOrder = order}, {corner(10)})
-    label({Parent = row, Text = t(titleKey), Font = BOLD, Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(14, 0)})
-    local dot
-    if getState then
-        dot = new("Frame", {Parent = row, Size = UDim2.fromOffset(14, 14), Position = UDim2.new(1, -30, 0.5, -7), BorderSizePixel = 0}, {corner(7)})
     end
-    local function paint() if dot then dot.BackgroundColor3 = getState() and C.ok or C.line end end
-    paint()
-    row.MouseButton1Click:Connect(function() fn(); paint() end)
-end
-local function showTools()
-    clearList()
-    toolRow("rejoin", function() teleportTo(false) end)
-    toolRow("hop", function() teleportTo(true) end)
-    toolRow("awake", function() setAwake(TOOLS.idle == nil) end, function() return TOOLS.idle ~= nil end)
+else
+    print("[Hypnosis] Game Detected: " .. tostring(placeId))
 end
 
-local function showSettings()
-    clearList()
-    order += 1
-    local card = new("Frame", {Parent = list, Size = UDim2.new(1, -6, 0, 150), BackgroundColor3 = C.panel, BorderSizePixel = 0, LayoutOrder = order}, {corner(10)})
-    label({Parent = card, Text = t("accent"), Font = BOLD, Size = UDim2.new(1, -24, 0, 20), Position = UDim2.fromOffset(12, 10)})
-    for i, name in ipairs(ACC_ORDER) do
-        local b = new("TextButton", {Parent = card, Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(12 + (i - 1) * 40, 36), Text = "",
-                                     BackgroundColor3 = ACC[name], AutoButtonColor = false}, {corner(16)})
-        if name == accent then stroke(C.white, 2).Parent = b end
-        b.MouseButton1Click:Connect(function() setAccent(name); showSettings() end)
-    end
-    label({Parent = card, Text = t("togglekey"), Font = BOLD, Size = UDim2.new(1, -24, 0, 20), Position = UDim2.fromOffset(12, 82)})
-    for i, k in ipairs(TOGGLE_KEYS) do
-        local b = button(k, {Parent = card, Size = UDim2.fromOffset(78, 30), Position = UDim2.fromOffset(12 + (i - 1) * 84, 108), TextSize = 11}, k == TOGGLE)
-        b.MouseButton1Click:Connect(function() TOGGLE = k; fwrite("toggle.txt", k); showSettings() end)
-    end
+print("[Hypnosis] Downloading script from ViolenceDistrict...")
+local fn, errMsg = downloadAndCompile(url)
+if not fn then
+    warn("[Hypnosis] " .. tostring(errMsg))
+    return
 end
 
----------------------------------------------------------------- tab + gambar ulang
-local function draw()
-    local q = search.Text
-    local m = state.mode
-    local searchable = m == "game" or m == "games" or m == "universal" or m == "fav"
-    search.Visible, keyBtn.Visible, sortBtn.Visible = searchable, searchable, searchable and (m ~= "games")
-    keyBtn.BackgroundColor3 = state.noKey and ACC[accent] or C.panel2
-    sortBtn.Text = state.sort == "az" and t("sort_az") or t("sort_best")
-    for name, b in pairs(tabs) do
-        if type(b) == "userdata" then
-            b.BackgroundColor3 = name == m and ACC[accent] or C.side
-            b.TextColor3 = name == m and C.white or C.muted
-        end
-    end
-    if tabs.game then
-        local g = state.current ~= UNIVERSAL and state.current or HERE
-        tabs.game.Text = g and tostring(g.n):sub(1, 16) or t("this")
-    end
-    if m == "tools" then showTools()
-    elseif m == "settings" then showSettings()
-    elseif m == "games" then task.spawn(showGames, q)
-    elseif m == "fav" then task.spawn(showFavs, q)
-    elseif m == "universal" then task.spawn(showScripts, UNIVERSAL, q)
-    else task.spawn(showScripts, state.current ~= UNIVERSAL and state.current or HERE, q) end
-end
-tabs.refresh = draw
-
-local tabN = 0
-local function addTab(name, text)
-    tabN += 1
-    local b = new("TextButton", {Parent = side, Size = UDim2.new(1, 0, 0, 34), Text = text, Font = BOLD, TextSize = 13, TextColor3 = C.muted,
-                                 BackgroundColor3 = C.side, AutoButtonColor = false, LayoutOrder = tabN, TextTruncate = Enum.TextTruncate.AtEnd,
-                                 TextXAlignment = Enum.TextXAlignment.Left}, {corner(8), pad(0, 8, 0, 12)})
-    tabs[name] = b
-    b.MouseButton1Click:Connect(function()
-        state.mode = name
-        if name == "game" then state.current = state.current ~= UNIVERSAL and state.current or HERE end
-        search.Text = ""
-        draw()
-    end)
-end
-addTab("game", t("this"))
-addTab("games", t("games"))
-addTab("universal", t("universal"))
-addTab("fav", "★ " .. t("favs"))
-addTab("tools", t("tools"))
-addTab("settings", t("settings"))
-
-local typed = 0
-bind(search:GetPropertyChangedSignal("Text"), function()
-    typed += 1
-    local me = typed
-    task.delay(0.15, function() if me == typed and gui.Parent then draw() end end)
-end)
-keyBtn.MouseButton1Click:Connect(function() state.noKey = not state.noKey; draw() end)
-sortBtn.MouseButton1Click:Connect(function() state.sort = state.sort == "best" and "az" or "best"; draw() end)
-
-if not HERE then state.mode = "games" end
-draw()
-end
+print("[Hypnosis] Script loaded successfully. Executing...")
+fn()
