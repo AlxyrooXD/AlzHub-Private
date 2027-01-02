@@ -1,208 +1,218 @@
+-- =========================================================
+-- AUTO EXECUTE SCRIPT FOR VIOLENT DISTRICT (No GUI)
+-- =========================================================
+
 local Players = game:GetService("Players")
-local PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Player = Players.LocalPlayer
+local Character = Player.Character or Player.CharacterAdded:Wait()
+local Humanoid = Character:WaitForChild("Humanoid")
+local CharacterModel = Character
 
--- Buat Frame Utama (Window/Vault)
-local mainFrame = Instance.new("Frame")
-mainFrame.Name = "EspWindow"
-mainFrame.Size = UDim2.new(0.3, 0, 0.5, 0) -- 30% lebar layar, 50% tinggi
-mainFrame.Position = UDim2.new(0.35, 0, 0.25, 0) -- Posisi di tengah
-mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-mainFrame.BackgroundTransparency = 0.1
-mainFrame.BorderSizePixel = 0
-mainFrame.Parent = PlayerGui
+-- ==========================================
+-- KONFIGURASI (UBAH DI SINI SESUAI KEINGINAN)
+-- ==========================================
+local CONFIG = {
+	AutoFire = true,          -- Nyalakan tembakan otomatis
+	AutoReload = true,        -- Auto reload saat peluru habis
+	AutoWalk = true,          -- Auto jalan ke posisi target
+	TargetPosition = Vector3.new(0, 50, 0), -- Ubah sesuai posisi terbaik di map (X, Y, Z)
+	FireDelay = 0.1,          -- Jeda antar tembakan (detik)
+	RoundDuration = 120,      -- Durasi maksimal satu ronde (detik)
+	EnableDebug = true,       -- Tulis log di output untuk debug
+}
 
--- Corner untuk sudut membulat
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 8)
-corner.Parent = mainFrame
+-- ==========================================
+-- UTILITAS / FUNCTIONS
+-- ==========================================
+local function printDebug(msg)
+	if CONFIG.EnableDebug then
+		print("[AutoVD] " .. tostring(msg))
+	end
+end
 
--- Border (opsional)
-local border = Instance.new("UIStroke")
-border.Color = Color3.fromRGB(0, 150, 255)
-border.Thickness = 1
-border.Transparency = 0.2
-border.Parent = mainFrame
+-- Fungsi untuk mendapatkan remote events (cari otomatis jika nama berubah)
+local function findRemote(name)
+	local found = nil
+	-- Cari di ReplicatedStorage
+	for _, v in pairs(ReplicatedStorage:GetDescendants()) do
+		if v:IsA("RemoteEvent") and v.Name:lower() == name:lower() then
+			found = v
+			break
+		end
+	end
+	return found
+end
 
--- Buat Frame Judul (Title Bar)
-local titleFrame = Instance.new("Frame")
-titleFrame.Name = "TitleBar"
-titleFrame.Size = UDim2.new(1, 0, 0, 40)
-titleFrame.Position = UDim2.new(0, 0, 0, 0)
-titleFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-titleFrame.BackgroundTransparency = 0
-titleFrame.BorderSizePixel = 0
-titleFrame.Parent = mainFrame
+-- Remote events umum di Violent District (nama bisa sedikit berbeda, ini tebakan umum)
+local remoteJoin = findRemote("JoinGame") or findRemote("StartGame")
+local remoteFire = findRemote("Fire") or findRemote("Shoot") or findRemote("FireBullet")
+local remoteReload = findRemote("Reload")
+local remoteWalkTo = findRemote("WalkTo") or findRemote("MoveTo")
 
--- Judul Teks
-local titleText = Instance.new("TextLabel")
-titleText.Name = "TitleText"
-titleText.Size = UDim2.new(1, 0, 1, 0)
-titleText.Position = UDim2.new(0, 0, 0, 0)
-titleText.BackgroundTransparency = 1
-titleText.Text = "ESP VAULT"
-titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
-titleText.TextSize = 18
-titleText.Font = Enum.Font.GothamBold
-titleText.Parent = titleFrame
+-- Jika remote tidak ditemukan, coba cari berdasarkan pattern
+if not remoteFire then
+	for _, v in pairs(ReplicatedStorage:GetDescendants()) do
+		if v:IsA("RemoteEvent") and (v.Name:find("fire", 1, true) or v.Name:find("shoot", 1, true)) then
+			remoteFire = v
+			break
+		end
+	end
+end
 
--- Tombol Minimize
-local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Name = "MinimizeBtn"
-minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
-minimizeBtn.Position = UDim2.new(1, -35, 0.5, -15)
-minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-minimizeBtn.Text = "_"
-minimizeBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
-minimizeBtn.TextSize = 16
-minimizeBtn.Parent = titleFrame
+printDebug("Script dimuat. Remote Fire: " .. (remoteFire and remoteFire.Name or "Not Found"))
+printDebug("Remote Reload: " .. (remoteReload and remoteReload.Name or "Not Found"))
 
--- Tombol Close
-local closeBtn = Instance.new("TextButton")
-closeBtn.Name = "CloseBtn"
-closeBtn.Size = UDim2.new(0, 30, 0, 30)
-closeBtn.Position = UDim2.new(1, -70, 0.5, -15)
-closeBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
-closeBtn.TextSize = 16
-closeBtn.Parent = titleFrame
+-- ==========================================
+-- LOGIKA UTAMA
+-- ==========================================
 
--- Buat Frame Konten
-local contentFrame = Instance.new("Frame")
-contentFrame.Name = "ContentFrame"
-contentFrame.Size = UDim2.new(1, -10, 1, -50)
-contentFrame.Position = UDim2.new(0.05, 0, 0, 40)
-contentFrame.BackgroundTransparency = 1
-contentFrame.BorderSizePixel = 0
-contentFrame.Parent = mainFrame
+local function waitForCharacter()
+	local char = Player.Character or Player.CharacterAdded:Wait()
+	local humanoid = char:WaitForChild("Humanoid")
+	printDebug("Karakter terdeteksi: " .. char.Name)
+	return char, humanoid
+end
 
--- Scroll Frame untuk konten
-local scrollFrame = Instance.new("ScrollingFrame")
-scrollFrame.Name = "ScrollFrame"
-scrollFrame.Size = UDim2.new(1, 0, 1, 0)
-scrollFrame.Position = UDim2.new(0, 0, 0, 0)
-scrollFrame.BackgroundTransparency = 1
-scrollFrame.BorderSizePixel = 0
-scrollFrame.ScrollBarThickness = 5
-scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 150, 255)
-scrollFrame.Parent = contentFrame
+local function findBestSpawnOrPosition()
+	-- Coba cari model bernama "SpawnLocation" atau "StartPoint"
+	local spawnFound = false
+	for _, v in pairs(workspace:GetDescendants()) do
+		if v:IsA("SpawnLocation") or v.Name == "StartPoint" or v.Name == "Spawn" then
+			CONFIG.TargetPosition = v.Position
+			printDebug("Spawn point ditemukan di: " .. tostring(v.Position))
+			spawnFound = true
+			break
+		end
+	end
+	if not spawnFound then
+		printDebug("Spawn tidak ditemukan, menggunakan default target position.")
+	end
+end
 
-local listLayout = Instance.new("UIListLayout")
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Padding = UDim.new(0, 10)
-listLayout.Parent = scrollFrame
+local function autoWalkLoop()
+	if not CONFIG.AutoWalk then return end
+	-- Berjalan terus ke posisi target jika belum dekat
+	local function onRun()
+		local char = Player.Character
+		if not char then return end
+		local humanoid = char:FindFirstChild("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then return end
+		
+		local currentPos = char:GetPivot().Position
+		local targetPos = CONFIG.TargetPosition
+		
+		-- Jika jarak lebih dari 5 stud, jalan ke sana
+		if (currentPos - targetPos).Magnitude > 5 then
+			humanoid:MoveTo(targetPos)
+		else
+			-- Sudah dekat, stop atau idle
+			humanoid:MoveTo(char:GetPivot().Position)
+		end
+	end
+	RunService.Heartbeat:Connect(onRun)
+end
 
--- Fungsi untuk membuat tombol toggle
-local function createToggleButton(name, defaultState)
-	local btn = Instance.new("Frame")
-	btn.Name = name .. "_Toggle"
-	btn.Size = UDim2.new(1, -10, 0, 40)
-	btn.LayoutOrder = 1
-	btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-	btn.Parent = scrollFrame
+local function autoFireLoop()
+	if not CONFIG.AutoFire then return end
+	if not remoteFire then
+		printDebug("Remote Fire tidak ditemukan, auto-fire dinonaktifkan.")
+		return
+	end
 
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 6)
-	corner.Parent = btn
+	task.spawn(function()
+		while do -- Loop utama
+			-- Cek jika masih hidup
+			local char = Player.Character
+			if not char then
+				task.wait(1)
+				continue
+			end
+			local humanoid = char:FindFirstChild("Humanoid")
+			if not humanoid or humanoid.Health <= 0 then
+				task.wait(1)
+				continue
+			end
 
-	local label = Instance.new("TextLabel")
-	label.Name = "Label"
-	label.Size = UDim2.new(0.5, 0, 1, 0)
-	label.Position = UDim2.new(0.05, 0, 0, 0)
-	label.BackgroundTransparency = 1
-	label.Text = name
-	label.TextColor3 = Color3.fromRGB(200, 200, 200)
-	label.TextSize = 14
-	label.Font = Enum.Font.Gotham
-	label.Parent = btn
-
-	local toggle = Instance.new("TextButton")
-	toggle.Name = "ToggleBtn"
-	toggle.Size = UDim2.new(0, 60, 0, 24)
-	toggle.Position = UDim2.new(1, -70, 0.5, -12)
-	toggle.BackgroundColor3 = defaultState and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 60)
-	toggle.Text = defaultState and "ON" or "OFF"
-	toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toggle.TextSize = 12
-	toggle.Parent = btn
-
-	local toggleCorner = Instance.new("UICorner")
-	toggleCorner.CornerRadius = UDim.new(0, 4)
-	toggleCorner.Parent = toggle
-
-	local isOn = defaultState
-	toggle.MouseButton1Click:Connect(function()
-		isOn = not isOn
-		toggle.BackgroundColor3 = isOn and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 60)
-		toggle.Text = isOn and "ON" or "OFF"
-		print(name .. " di-toggle: " .. (isOn and "ON" or "OFF"))
+			-- Simulasi: Tembak!
+			-- Biasanya remote Fire perlu parameter seperti "Target" atau "Vector"
+			-- Di sini kita kirim sinyal kosong atau vektor ke depan
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool then
+				-- Kirim remote event
+				-- Catatan: Sesuaikan parameter jika error
+				pcall(function()
+					remoteFire:FireServer()
+					-- Atau jika butuh parameter:
+					-- remoteFire:FireServer(char:GetPivot().CFrame.LookVector * 100)
+				end)
+				
+				printDebug("Fire event dikirim.")
+			end
+			
+			task.wait(CONFIG.FireDelay)
+		end
 	end)
-
-	return btn
 end
 
--- Contoh tombol toggle
-createToggleButton("ESP Players", true)
-createToggleButton("ESP Items", false)
-createToggleButton("ESP Weapons", true)
-createToggleButton("BoxESP", false)
-createToggleButton("Chams", true)
-
--- Fungsi tombol Minimize
-local isMinimized = false
-minimizeBtn.MouseButton1Click:Connect(function()
-	isMinimized = not isMinimized
-	if isMinimized then
-		contentFrame.Visible = false
-		mainFrame.Size = UDim2.new(0.3, 0, 0, 40)
-	else
-		contentFrame.Visible = true
-		mainFrame.Size = UDim2.new(0.3, 0, 0.5, 0)
+local function autoReloadLoop()
+	if not CONFIG.AutoReload then return end
+	if not remoteReload then
+		printDebug("Remote Reload tidak ditemukan, auto-reload dinonaktifkan.")
+		return
 	end
-end)
 
--- Fungsi tombol Close
-closeBtn.MouseButton1Click:Connect(function()
-	mainFrame:Destroy()
-	print("ESP Window ditutup")
-end)
-
--- Fungsi drag window
-local dragging
-local dragInput
-local dragStart
-local startPos
-
-function update(input)
-	local delta = input.Position - dragStart
-	mainFrame.Position = UDim2.new(startPos.X, startPos.XOffset + delta.X, startPos.Y, startPos.YOffset + delta.Y)
+	task.spawn(function()
+		while do
+			local char = Player.Character
+			if not char then
+				task.wait(1)
+				continue
+			end
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool then
+				-- Cek attribute atau property amunisi
+				local ammo = tool:GetAttribute("Ammo") or tool:GetAttribute("CurrentAmmo") or 30
+				if ammo <= 5 then -- Reload jika sisa <= 5
+					pcall(function()
+						remoteReload:FireServer()
+					end)
+					printDebug("Reload event dikirim.")
+					task.wait(1.5) -- Jeda reload
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
 end
 
-titleFrame.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
-		dragStart = input.Position
-		startPos = mainFrame.Position
+-- ==========================================
+-- INISIALISASI
+-- ==========================================
 
-		input.Changed:Connect(function()
-			if input.UserInputState == Enum.UserInputState.End then
-				dragging = false
-			end
-		end)
-	end
-end)
+-- Tunggu karakter muncul
+local char, humanoid = waitForCharacter()
 
-titleFrame.InputChanged:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-		dragInput = input
-	end
-	if dragging then
-		dragInput.Changed:Connect(function()
-			if dragInput.UserInputState == Enum.UserInputState.Changed then
-				update(dragInput)
-			end
-		end)
-	end
-end)
+-- Temukan posisi terbaik
+findBestSpawnOrPosition()
 
-print("ESP Window berhasil dibuka")
+-- Mulai loop auto-walk
+autoWalkLoop()
+
+-- Mulai loop auto-fire
+autoFireLoop()
+
+-- Mulai loop auto-reload
+autoReloadLoop()
+
+-- Log awal
+printDebug("========================================")
+printDebug("AUTO EXECUTE VIOLENT DISTRICT: ACTIVE")
+printDebug("Target Position: " .. tostring(CONFIG.TargetPosition))
+printDebug("Auto Fire: " .. tostring(CONFIG.AutoFire))
+printDebug("Auto Reload: " .. tostring(CONFIG.AutoReload))
+printDebug("========================================")
+
+-- Jika karakter mati, script tetap berjalan (karena task.spawn loop)
+-- Saat respawn, loop akan otomatis menyesuaikan karena checking Player.Character
