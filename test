@@ -1,61 +1,297 @@
--- [[ AUTO SKILL CHECK ONLY ]] --
--- Controls: Always ON | Survivor only
+-- Violence District Moonwalk + GUI + Overlay Toggle (final, mandiri, tanpa loadstring)
+-- LocalScript -> StarterPlayerScripts
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local localPlayer = Players.LocalPlayer
+local UIS = game:GetService("UserInputService")
 
-local function StartSkillCheckLogic()
-    local function ConnectUI()
-        local PlayerGui = localPlayer:WaitForChild("PlayerGui")
-        local CheckGui = PlayerGui:WaitForChild("SkillCheckPromptGui", 10)
-        if not CheckGui then return end
+local LP = Players.LocalPlayer
+local char = LP.Character or LP.CharacterAdded:Wait()
+local hum = char:WaitForChild("Humanoid")
+local hrp = char:WaitForChild("HumanoidRootPart")
 
-        local Check = CheckGui:WaitForChild("Check")
-        local Line = Check:WaitForChild("Line")
-        local Goal = Check:WaitForChild("Goal")
-        local HeartbeatConn = nil
+local aktif = false
+local yawDasar = 0
+local yawSekarang = 0
+local batasPutar = 40
+local kecepatanPutar = 500
+local kecepatanBalik = 500
+local kiri, kanan = false, false
 
-        Check:GetPropertyChangedSignal("Visible"):Connect(function()
-            if Check.Visible and localPlayer.Team and localPlayer.Team.Name:lower():find("survivor") then
-                if HeartbeatConn then HeartbeatConn:Disconnect() end
+-- ===== GUI =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "VD_Moonwalk"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = LP:WaitForChild("PlayerGui")
 
-                HeartbeatConn = RunService.Stepped:Connect(function()
-                    if not Check.Visible then
-                        if HeartbeatConn then HeartbeatConn:Disconnect(); HeartbeatConn = nil end
-                        return
-                    end
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 240, 0, 190)
+frame.Position = UDim2.new(0, 20, 0, 20)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
 
-                    if not Line or not Goal or not Line.Parent or not Goal.Parent then return end
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = frame
 
-                    local lr, gr = Line.Rotation % 360, Goal.Rotation % 360
-                    local gs, ge = (gr + 104) % 360, (gr + 114) % 360
-                    local isInside = (gs > ge) and (lr >= gs or lr <= ge) or (lr >= gs and lr <= ge)
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(60, 60, 70)
+stroke.Thickness = 1
+stroke.Parent = frame
 
-                    if isInside then
-                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-                        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-                        if HeartbeatConn then HeartbeatConn:Disconnect(); HeartbeatConn = nil end
-                    end
-                end)
-            elseif HeartbeatConn then
-                HeartbeatConn:Disconnect(); HeartbeatConn = nil
-            end
-        end)
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 28)
+title.Position = UDim2.new(0, 8, 0, 6)
+title.BackgroundTransparency = 1
+title.Text = "VD MOONWALK"
+title.TextColor3 = Color3.fromRGB(230, 230, 235)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Parent = frame
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 22, 0, 22)
+minBtn.Position = UDim2.new(1, -30, 0, 8)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+minBtn.BorderSizePixel = 0
+minBtn.Text = "–"
+minBtn.TextColor3 = Color3.fromRGB(230, 230, 235)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.Parent = frame
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 5)
+minCorner.Parent = minBtn
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -16, 0, 16)
+status.Position = UDim2.new(0, 8, 0, 34)
+status.BackgroundTransparency = 1
+status.Text = "OFF"
+status.TextColor3 = Color3.fromRGB(150, 150, 160)
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Font = Enum.Font.Gotham
+status.TextSize = 11
+status.Parent = frame
+
+local function buatSlider(nama, yPos, min, max, default, callback)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -16, 0, 14)
+    label.Position = UDim2.new(0, 8, 0, yPos)
+    label.BackgroundTransparency = 1
+    label.Text = nama .. ": " .. default
+    label.TextColor3 = Color3.fromRGB(200, 200, 210)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 11
+    label.Parent = frame
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -16, 0, 6)
+    bar.Position = UDim2.new(0, 8, 0, yPos + 16)
+    bar.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+    bar.BorderSizePixel = 0
+    bar.Parent = frame
+
+    local barCorner = Instance.new("UICorner")
+    barCorner.CornerRadius = UDim.new(0, 3)
+    barCorner.Parent = bar
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(90, 160, 255)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 3)
+    fillCorner.Parent = fill
+
+    local dragging = false
+    local function update(input)
+        local pos = math.clamp((input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+        local val = math.floor(min + (max - min) * pos)
+        fill.Size = UDim2.new(pos, 0, 1, 0)
+        label.Text = nama .. ": " .. val
+        callback(val)
     end
 
-    localPlayer.CharacterAdded:Connect(function()
-        task.wait(2)
-        ConnectUI()
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            update(input)
+        end
     end)
-    ConnectUI()
+    bar.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update(input)
+        end
+    end)
+
+    return label, bar
 end
 
-task.spawn(StartSkillCheckLogic)
+buatSlider("Batas Putar", 58, 10, 120, batasPutar, function(v) batasPutar = v end)
+buatSlider("Kecepatan Putar", 100, 100, 1500, kecepatanPutar, function(v) kecepatanPutar = v end)
+buatSlider("Kecepatan Balik", 142, 100, 1500, kecepatanBalik, function(v) kecepatanBalik = v end)
 
-game:GetService("StarterGui"):SetCore("SendNotification", {
-    Title = "Skill Check",
-    Text = "Auto Skill Check loaded (always ON).",
-    Duration = 4
-})
+local tombol = Instance.new("TextButton")
+tombol.Size = UDim2.new(1, -16, 0, 28)
+tombol.Position = UDim2.new(0, 8, 1, -36)
+tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+tombol.BorderSizePixel = 0
+tombol.Text = "TOGGLE (R)"
+tombol.TextColor3 = Color3.fromRGB(230, 230, 235)
+tombol.Font = Enum.Font.GothamBold
+tombol.TextSize = 12
+tombol.Parent = frame
+
+local tombolCorner = Instance.new("UICorner")
+tombolCorner.CornerRadius = UDim.new(0, 6)
+tombolCorner.Parent = tombol
+
+-- ===== Overlay mini =====
+local mini = Instance.new("TextButton")
+mini.Size = UDim2.new(0, 110, 0, 30)
+mini.Position = UDim2.new(0, 20, 0, 20)
+mini.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+mini.BorderSizePixel = 0
+mini.Text = "VD ▸"
+mini.TextColor3 = Color3.fromRGB(230, 230, 235)
+mini.Font = Enum.Font.GothamBold
+mini.TextSize = 12
+mini.Visible = false
+mini.Parent = gui
+
+local miniCorner = Instance.new("UICorner")
+miniCorner.CornerRadius = UDim.new(0, 6)
+miniCorner.Parent = mini
+
+local miniStroke = Instance.new("UIStroke")
+miniStroke.Color = Color3.fromRGB(60, 60, 70)
+miniStroke.Thickness = 1
+miniStroke.Parent = mini
+
+local overlayTerbuka = true
+
+local function setOverlay(buka)
+    overlayTerbuka = buka
+    frame.Visible = buka
+    mini.Visible = not buka
+    if not buka then
+        mini.Position = frame.Position
+    end
+end
+
+minBtn.MouseButton1Click:Connect(function()
+    setOverlay(false)
+end)
+
+mini.MouseButton1Click:Connect(function()
+    setOverlay(true)
+end)
+
+-- ===== Logic =====
+local function ambilYaw(cf)
+    local _, y, _ = cf:ToEulerAnglesYXZ()
+    return math.deg(y)
+end
+
+local function setYaw(cf, yaw)
+    return CFrame.new(cf.Position) * CFrame.Angles(0, math.rad(yaw), 0)
+end
+
+local function toggle()
+    aktif = not aktif
+    if aktif then
+        hum.AutoRotate = false
+        yawDasar = ambilYaw(hrp.CFrame)
+        yawSekarang = yawDasar
+        status.Text = "ON"
+        status.TextColor3 = Color3.fromRGB(90, 220, 140)
+        tombol.BackgroundColor3 = Color3.fromRGB(50, 90, 70)
+    else
+        hum.AutoRotate = true
+        status.Text = "OFF"
+        status.TextColor3 = Color3.fromRGB(150, 150, 160)
+        tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+    end
+end
+
+tombol.MouseButton1Click:Connect(toggle)
+
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.Q then
+        kiri = true
+    elseif input.KeyCode == Enum.KeyCode.E then
+        kanan = true
+    elseif input.KeyCode == Enum.KeyCode.R then
+        toggle()
+    elseif input.KeyCode == Enum.KeyCode.F2 then
+        setOverlay(not overlayTerbuka)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.Q then
+        kiri = false
+    elseif input.KeyCode == Enum.KeyCode.E then
+        kanan = false
+    end
+end)
+
+LP.CharacterAdded:Connect(function(c)
+    char = c
+    hum = c:WaitForChild("Humanoid")
+    hrp = c:WaitForChild("HumanoidRootPart")
+    aktif = false
+    hum.AutoRotate = true
+    status.Text = "OFF"
+    status.TextColor3 = Color3.fromRGB(150, 150, 160)
+    tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+    if not aktif or not hrp or not hum then return end
+    if hum.Health <= 0 then return end
+
+    local arah = 0
+    if kiri then arah = -1 end
+    if kanan then arah = 1 end
+
+    if arah ~= 0 then
+        yawSekarang = yawSekarang + arah * kecepatanPutar * dt
+        local selisih = yawSekarang - yawDasar
+        if selisih > batasPutar then
+            yawSekarang = yawDasar + batasPutar
+        elseif selisih < -batasPutar then
+            yawSekarang = yawDasar - batasPutar
+        end
+    else
+        local selisih = yawSekarang - yawDasar
+        if math.abs(selisih) > 0.5 then
+            local langkah = kecepatanBalik * dt
+            if selisih > 0 then
+                yawSekarang = math.max(yawDasar, yawSekarang - langkah)
+            else
+                yawSekarang = math.min(yawDasar, yawSekarang + langkah)
+            end
+        else
+            yawSekarang = yawDasar
+        end
+    end
+
+    hrp.CFrame = setYaw(hrp.CFrame, yawSekarang)
+end)
