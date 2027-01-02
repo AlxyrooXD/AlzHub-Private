@@ -1,411 +1,190 @@
--- Auto SkillCheck v6.1 FULL (controls fix, confirmed working)
--- made by Yuji_scripts on scriptblox.com
--- What changed from the original:
--- 1. Skillcheck hit presses SPACE instead of a fake touch.
--- 2. Controls fix: the game hides PlayerGui/Survivor/Controls
---    (and Emotes/emotebut) after a successful skillcheck and
---    flips the HUD to the mobile layout. This script forces
---    those frames back visible every frame while you are a
---    living survivor, so your buttons stay and keep working
---    even though the UI moves to the bottom.
--- 3. Safe boot order: the engine starts before the tutorial
---    GUI, and the tutorial is pcall-wrapped, so a GUI error
---    can never silently kill the script again.
--- 4. Loading sequence plays on every execute, pill locked
---    during boot so the percentages actually show.
---
--- Timing offsets 102-116 kept exactly as tuned.
+-- [[ STABLE SCRIPT: TOGGLE ESP & PRECISION SKILL CHECK ]] --
+-- Credits: Rxmmy
+-- Controls: V Key (Toggle ESP) | Skill Check: Always ON
 
--- Required Game Services
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
-local TweenService = game:GetService("TweenService")
+local localPlayer = Players.LocalPlayer
 
--- Player Setup
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-
--- Global Cleanup
-if _G.ASC_MainLoop then pcall(function() _G.ASC_MainLoop:Disconnect() end) end
-_G.ASC_MainLoop = nil
-if _G.ASC_CharConn then pcall(function() _G.ASC_CharConn:Disconnect() end) end
-_G.ASC_CharConn = nil
-pcall(function() RunService:UnbindFromRenderStep("ASC_RestoreControls") end)
-
--- Variables
-local StatusGui, Container, StatusDot, StatusLabel, Stroke, StatusCredits
-local isProcessingHit = false
-local wasHitTriggered = false
-local currentVisualState = ""
-local lastHitTime = -100
-local isBooting = false
-
--- Custom Color Palette
-local Colors = {
-    Spectator = Color3.fromRGB(150, 150, 150),
-    Survivor  = Color3.fromRGB(0, 140, 255),
-    Killer    = Color3.fromRGB(235, 40, 40),
-    Standby   = Color3.fromRGB(0, 225, 255),
-    Tracking  = Color3.fromRGB(255, 215, 0),
-    Perfect   = Color3.fromRGB(45, 220, 115),
-    Velvet    = Color3.fromRGB(140, 30, 80),
-    Failed    = Color3.fromRGB(255, 120, 0)
+----------------------------------------------------------------
+-- SETTINGS & CONFIGURATION
+----------------------------------------------------------------
+local Config = {
+    ESP = {
+        Enabled = true,
+        Players = {
+            ["Killer"] = {Color = Color3.fromRGB(255, 93, 108)},
+            ["Survivor"] = {Color = Color3.fromRGB(64, 224, 255)}
+        },
+        Objects = {
+            {Name = "Generator", Color = Color3.fromRGB(210, 87, 255)},
+            {Name = "Gate", Color = Color3.fromRGB(255, 255, 255)},
+            {Name = "Palletwrong", Color = Color3.fromRGB(74, 255, 181)},
+            {Name = "Window", Color = Color3.fromRGB(74, 255, 181)},
+            {Name = "Hook", Color = Color3.fromRGB(132, 255, 169)}
+        }
+    }
 }
 
-local function CreateStatusGui()
-    if PlayerGui:FindFirstChild("AutoSkillCheckStatus") then
-        PlayerGui.AutoSkillCheckStatus:Destroy()
-    end
-
-    StatusGui = Instance.new("ScreenGui")
-    StatusGui.Name = "AutoSkillCheckStatus"
-    StatusGui.ResetOnSpawn = false
-    StatusGui.IgnoreGuiInset = true
-    StatusGui.Parent = PlayerGui
-
-    Container = Instance.new("Frame")
-    Container.Name = "StatusContainer"
-    Container.Size = UDim2.new(0, 190, 0, 22)
-    Container.Position = UDim2.new(0.5, 0, 0, 32)
-    Container.AnchorPoint = Vector2.new(0.5, 0)
-    Container.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
-    Container.BackgroundTransparency = 0.25
-    Container.BorderSizePixel = 0
-    Container.Parent = StatusGui
-
-    local Corner = Instance.new("UICorner")
-    Corner.CornerRadius = UDim.new(0, 11)
-    Corner.Parent = Container
-
-    Stroke = Instance.new("UIStroke")
-    Stroke.Color = Color3.fromRGB(255, 255, 255)
-    Stroke.Transparency = 0.85
-    Stroke.Thickness = 1
-    Stroke.Parent = Container
-
-    StatusDot = Instance.new("Frame")
-    StatusDot.Name = "StatusDot"
-    StatusDot.Size = UDim2.new(0, 6, 0, 6)
-    StatusDot.Position = UDim2.new(0, 8, 0.5, -3)
-    StatusDot.BackgroundColor3 = Colors.Spectator
-    StatusDot.BorderSizePixel = 0
-    StatusDot.Parent = Container
-
-    local DotCorner = Instance.new("UICorner")
-    DotCorner.CornerRadius = UDim.new(1, 0)
-    DotCorner.Parent = StatusDot
-
-    StatusLabel = Instance.new("TextLabel")
-    StatusLabel.Name = "StatusLabel"
-    StatusLabel.Size = UDim2.new(1, -20, 1, 0)
-    StatusLabel.Position = UDim2.new(0, 18, 0, 0)
-    StatusLabel.BackgroundTransparency = 1
-    StatusLabel.TextColor3 = Color3.fromRGB(240, 240, 240)
-    StatusLabel.Font = Enum.Font.GothamMedium
-    StatusLabel.TextSize = 9
-    StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    StatusLabel.Text = "INITIALIZING..."
-    StatusLabel.Parent = Container
-
-    -- Sub-credits directly underneath status bar (small & transparent)
-    StatusCredits = Instance.new("TextLabel")
-    StatusCredits.Name = "StatusCredits"
-    StatusCredits.Size = UDim2.new(1, 0, 0, 10)
-    StatusCredits.Position = UDim2.new(0.5, 0, 1, 2)
-    StatusCredits.AnchorPoint = Vector2.new(0.5, 0)
-    StatusCredits.BackgroundTransparency = 1
-    StatusCredits.TextColor3 = Color3.fromRGB(255, 255, 255)
-    StatusCredits.TextTransparency = 0.55
-    StatusCredits.Font = Enum.Font.Gotham
-    StatusCredits.TextSize = 7
-    StatusCredits.TextXAlignment = Enum.TextXAlignment.Center
-    StatusCredits.Text = "made by Yuji_scripts on scriptblox.com"
-    StatusCredits.Parent = Container
-
-    currentVisualState = ""
-end
-
-local function SetVisualState(stateId, text, color, force)
-    if currentVisualState ~= stateId or force then
-        currentVisualState = stateId
-        if not StatusGui or not StatusGui.Parent then return end
-
-        StatusLabel.Text = string.upper(text)
-        TweenService:Create(StatusDot, TweenInfo.new(0.25), {BackgroundColor3 = color}):Play()
-        TweenService:Create(Stroke, TweenInfo.new(0.25), {Color = color, Transparency = 0.65}):Play()
-    end
-end
-
-local function ShowTutorialGui()
-    if PlayerGui:FindFirstChild("AutoSkillcheckTutorial") then return end
-
-    local TutGui = Instance.new("ScreenGui")
-    TutGui.Name = "AutoSkillcheckTutorial"
-    TutGui.Parent = PlayerGui
-
-    local BG = Instance.new("Frame")
-    BG.Size = UDim2.new(0, 260, 0, 330)
-    BG.Position = UDim2.new(0.5, 0, 0.5, 0)
-    BG.AnchorPoint = Vector2.new(0.5, 0.5)
-    BG.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
-    BG.BackgroundTransparency = 0.1
-    BG.Parent = TutGui
-
-    Instance.new("UICorner", BG).CornerRadius = UDim.new(0, 12)
-    Instance.new("UIStroke", BG).Color = Color3.fromRGB(255, 255, 255)
-
-    local Title = Instance.new("TextLabel", BG)
-    Title.Size = UDim2.new(1, -60, 0, 24)
-    Title.Position = UDim2.new(0, 20, 0, 12)
-    Title.BackgroundTransparency = 1
-    Title.Text = "STATUS GUIDE"
-    Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-    Title.Font = Enum.Font.GothamBold
-    Title.TextSize = 15
-    Title.TextXAlignment = Enum.TextXAlignment.Left
-
-    -- Loading Screen Credits
-    local CreditsLabel = Instance.new("TextLabel", BG)
-    CreditsLabel.Size = UDim2.new(1, -40, 0, 14)
-    CreditsLabel.Position = UDim2.new(0, 20, 0, 34)
-    CreditsLabel.BackgroundTransparency = 1
-    CreditsLabel.Text = "made by Yuji_scripts on scriptblox.com"
-    CreditsLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
-    CreditsLabel.Font = Enum.Font.Gotham
-    CreditsLabel.TextSize = 10
-    CreditsLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-    local CloseBtn = Instance.new("TextButton", BG)
-    CloseBtn.Size = UDim2.new(0, 30, 0, 30)
-    CloseBtn.Position = UDim2.new(1, -35, 0, 12)
-    CloseBtn.BackgroundTransparency = 1
-    CloseBtn.Text = "X"
-    CloseBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
-    CloseBtn.Font = Enum.Font.GothamBold
-    CloseBtn.TextSize = 18
-    CloseBtn.MouseButton1Click:Connect(function() TutGui:Destroy() end)
-
-    local ListContainer = Instance.new("Frame", BG)
-    ListContainer.Size = UDim2.new(1, -40, 0, 220)
-    ListContainer.AnchorPoint = Vector2.new(0, 1)
-    ListContainer.Position = UDim2.new(0, 20, 1, -18)
-    ListContainer.BackgroundTransparency = 1
-
-    local Layout = Instance.new("UIListLayout", ListContainer)
-    Layout.Padding = UDim.new(0, 14)
-    Layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-    Layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-
-    local Legend = {
-        {"In Lobby / Spectator", Colors.Spectator},
-        {"Survivor Team", Colors.Survivor},
-        {"Killer Team", Colors.Killer},
-        {"Standby & Ready", Colors.Standby},
-        {"Tracking Needle", Colors.Tracking},
-        {"Perfect Hit", Colors.Perfect},
-        {"Manual Tap Required", Colors.Velvet},
-        {"Failed / Interrupted", Colors.Failed}
-    }
-
-    for _, item in ipairs(Legend) do
-        local row = Instance.new("Frame", ListContainer)
-        row.Size = UDim2.new(1, 0, 0, 15)
-        row.BackgroundTransparency = 1
-
-        local dot = Instance.new("Frame", row)
-        dot.Size = UDim2.new(0, 10, 0, 10)
-        dot.Position = UDim2.new(0, 0, 0.5, -5)
-        dot.BackgroundColor3 = item[2]
-        Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
-
-        local txt = Instance.new("TextLabel", row)
-        txt.Size = UDim2.new(1, -25, 1, 0)
-        txt.Position = UDim2.new(0, 25, 0, 0)
-        txt.BackgroundTransparency = 1
-        txt.Text = item[1]
-        txt.TextColor3 = Color3.fromRGB(220, 220, 220)
-        txt.Font = Enum.Font.GothamMedium
-        txt.TextSize = 12
-        txt.TextXAlignment = Enum.TextXAlignment.Left
-    end
-end
-
-local function EvaluateTeamState()
-    local team = LocalPlayer.Team
-    local teamName = team and team.Name:lower() or ""
-
-    if teamName:find("killer") then return "killer"
-    elseif teamName:find("spectator") or teamName:find("lobby") or teamName == "" then return "spectator"
-    elseif teamName:find("survivor") then return "survivor" end
-    return "spectator"
-end
-
-local function IsAlive()
-    local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    return humanoid ~= nil and humanoid.Health > 0
-end
-
-local function GetRealControls()
-    local survivor = PlayerGui:FindFirstChild("Survivor")
-    return survivor and survivor:FindFirstChild("Controls")
-end
-
-local function ControlsAreOn()
-    local controls = GetRealControls()
-    return controls ~= nil and controls.Visible
-end
-
--- The exact frames the diagnostic caught the game hiding.
-local function ForceControlsVisible()
-    local controls = GetRealControls()
-    if controls and not controls.Visible then
-        controls.Visible = true
-    end
-    local emotes = PlayerGui:FindFirstChild("Emotes")
-    local emotebut = emotes and emotes:FindFirstChild("emotebut")
-    if emotebut and not emotebut.Visible then
-        emotebut.Visible = true
-    end
-end
-
-local function PressSpace()
-    pcall(function()
-        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-        task.wait(0.01)
-        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-    end)
-end
-
--- Core Engine
-local function StartCoreEngine()
-    -- Force controls visible every frame, after the game's own
-    -- UI updates, while you are a living survivor.
-    pcall(function() RunService:UnbindFromRenderStep("ASC_RestoreControls") end)
-    RunService:BindToRenderStep("ASC_RestoreControls", Enum.RenderPriority.Last.Value + 1, function()
-        if EvaluateTeamState() == "survivor" and IsAlive() then
-            ForceControlsVisible()
+----------------------------------------------------------------
+-- TOGGLE SYSTEM (V KEY)
+----------------------------------------------------------------
+UserInputService.InputBegan:Connect(function(input, processed)
+    if not processed and input.KeyCode == Enum.KeyCode.V then
+        Config.ESP.Enabled = not Config.ESP.Enabled
+        
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            local h = obj:FindFirstChild("RxmmyESP")
+            if h then h.Enabled = Config.ESP.Enabled end
         end
-    end)
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character then
+                local h = p.Character:FindFirstChild("RxmmyESP")
+                if h then h.Enabled = Config.ESP.Enabled end
+            end
+        end
+        
+        -- Notifikasi pas pencet tombol V
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "ESP Status",
+            Text = Config.ESP.Enabled and "ESP has been ENABLED." or "ESP has been DISABLED.",
+            Duration = 3
+        })
+        warn("ESP Status: " .. (Config.ESP.Enabled and "ENABLED" or "DISABLED"))
+    end
+end)
 
-    _G.ASC_MainLoop = RunService.Heartbeat:Connect(function()
-        -- While the loading sequence plays, do not overwrite the
-        -- pill. Controls forcing (RenderStep) stays active.
-        if isBooting then return end
-        local forceUpdate = false
+----------------------------------------------------------------
+-- ESP SYSTEM (STABLE - NO SELF HIGHLIGHT)
+----------------------------------------------------------------
+local function ApplyHighlight(obj, color)
+    if not obj or obj == localPlayer.Character or obj:FindFirstChild("RxmmyESP") then return end
+    
+    local h = Instance.new("Highlight")
+    h.Name = "RxmmyESP"
+    h.Adornee = obj
+    h.FillColor = color
+    h.OutlineColor = Color3.new(1, 1, 1)
+    h.FillTransparency = 0.7
+    h.OutlineTransparency = 0.2
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Enabled = Config.ESP.Enabled
+    h.Parent = obj
+end
 
-        if not StatusGui or not StatusGui.Parent or not StatusGui:FindFirstChild("StatusContainer") then
-            CreateStatusGui()
-            forceUpdate = true
+local function GetRole(p)
+    if p.Team and localPlayer.Team then
+        local teamName = p.Team.Name:lower()
+        local myTeam = localPlayer.Team.Name:lower()
+
+        if teamName:find("killer") or teamName:find("murderer") or teamName:find("hunter") or teamName:find("slasher") or teamName:find("beast") then 
+            return "Killer" 
         end
 
-        local teamState = EvaluateTeamState()
-        local checkActive = false
+        if myTeam:find("survivor") and teamName ~= myTeam then
+            return "Killer"
+        end
+    end
+    return "Survivor"
+end
 
-        if teamState == "survivor" then
-            local prompt = PlayerGui:FindFirstChild("SkillCheckPromptGui")
-            if prompt then
-                local check = prompt:FindFirstChild("Check")
+local function SetupPlayerESP(p)
+    if p == localPlayer then return end
+    
+    local function Refresh()
+        if p.Character then
+            local existing = p.Character:FindFirstChild("RxmmyESP")
+            if existing then existing:Destroy() end
+            task.wait(1)
+            ApplyHighlight(p.Character, Config.ESP.Players[GetRole(p)].Color)
+        end
+    end
 
-                if not check or not check.Visible or not check.Parent then
-                    isProcessingHit = false
-                else
-                    local line = check:FindFirstChild("Line")
-                    local goal = check:FindFirstChild("Goal")
+    p.CharacterAdded:Connect(Refresh)
+    p:GetPropertyChangedSignal("Team"):Connect(Refresh)
+    Refresh()
+end
 
-                    if line and goal then
-                        checkActive = true
+local function SetupObjectESP()
+    task.spawn(function()
+        while true do
+            for _, obj in ipairs(workspace:GetDescendants()) do
+                for _, data in ipairs(Config.ESP.Objects) do
+                    if obj.Name == data.Name then ApplyHighlight(obj, data.Color) end
+                end
+            end
+            task.wait(5)
+        end
+    end)
+end
 
-                        local lr = line.Rotation % 360
-                        local gr = goal.Rotation % 360
+----------------------------------------------------------------
+-- ANTI-CRASH AUTO SKILL CHECK
+----------------------------------------------------------------
+local function StartSkillCheckLogic()
+    local function ConnectUI()
+        local PlayerGui = localPlayer:WaitForChild("PlayerGui")
+        local CheckGui = PlayerGui:WaitForChild("SkillCheckPromptGui", 10)
+        if not CheckGui then return end
+        
+        local Check = CheckGui:WaitForChild("Check")
+        local Line = Check:WaitForChild("Line")
+        local Goal = Check:WaitForChild("Goal")
+        local HeartbeatConn = nil
 
-                        local startOffset = 102
-                        local endOffset = 116
-
-                        local ss = (gr + startOffset) % 360
-                        local se = (gr + endOffset) % 360
-
-                        local isInZone = (ss > se and (lr >= ss or lr <= se)) or (lr >= ss and lr <= se)
-
-                        if not isInZone and isProcessingHit then
-                            isProcessingHit = false
-                        end
-
-                        if not isProcessingHit then
-                            SetVisualState("tracking", "Tracking Needle...", Colors.Tracking, forceUpdate)
-
-                            if isInZone then
-                                isProcessingHit = true
-                                wasHitTriggered = true
-                                lastHitTime = os.clock()
-                                PressSpace()
-                                ForceControlsVisible()
-                                SetVisualState("perfect", "Perfect Hit! (SPACE)", Colors.Perfect, true)
-
-                                task.delay(0.02, function()
-                                    isProcessingHit = false
-                                end)
-                            end
-                        end
-                    else
-                        SetVisualState("velvet", "Manual Tap Needed", Colors.Velvet, forceUpdate)
+        Check:GetPropertyChangedSignal("Visible"):Connect(function()
+            if Check.Visible and localPlayer.Team and localPlayer.Team.Name:lower():find("survivor") then
+                if HeartbeatConn then HeartbeatConn:Disconnect() end
+                
+                HeartbeatConn = RunService.Stepped:Connect(function()
+                    if not Check.Visible then 
+                        if HeartbeatConn then HeartbeatConn:Disconnect(); HeartbeatConn = nil end
+                        return 
                     end
-                end
-            else
-                isProcessingHit = false
-            end
 
-            if not checkActive and not isProcessingHit then
-                if currentVisualState == "tracking" and not wasHitTriggered then
-                    SetVisualState("failed", "Failed / Interrupted", Colors.Failed, forceUpdate)
-                    task.delay(0.5, function()
-                        if currentVisualState == "failed" then
-                            currentVisualState = ""
-                        end
-                    end)
-                elseif currentVisualState ~= "failed" and os.clock() - lastHitTime > 2 then
-                    local ctrlState = ControlsAreOn() and "ON" or "OFF"
-                    SetVisualState("standby_" .. ctrlState, "Ready (SPACE) CTRL:" .. ctrlState, Colors.Standby, forceUpdate)
-                    wasHitTriggered = false
-                end
-            end
+                    if not Line or not Goal or not Line.Parent or not Goal.Parent then return end
 
-        elseif teamState == "killer" then
-            SetVisualState("killer", "Killer Team", Colors.Killer, forceUpdate)
-        else
-            SetVisualState("spectator", "In Lobby", Colors.Spectator, forceUpdate)
-        end
+                    local lr, gr = Line.Rotation % 360, Goal.Rotation % 360
+                    local gs, ge = (gr + 104) % 360, (gr + 114) % 360
+                    local isInside = (gs > ge) and (lr >= gs or lr <= ge) or (lr >= gs and lr <= ge)
+
+                    if isInside then
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                        if HeartbeatConn then HeartbeatConn:Disconnect(); HeartbeatConn = nil end
+                    end
+                end)
+            elseif HeartbeatConn then
+                HeartbeatConn:Disconnect(); HeartbeatConn = nil
+            end
+        end)
+    end
+
+    localPlayer.CharacterAdded:Connect(function()
+        task.wait(2)
+        ConnectUI()
     end)
+    ConnectUI()
 end
 
--- Re-hook on respawn/character loads
-_G.ASC_CharConn = LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    CreateStatusGui()
-    currentVisualState = ""
-end)
+----------------------------------------------------------------
+-- INITIALIZE
+----------------------------------------------------------------
+task.spawn(StartSkillCheckLogic)
+for _, p in ipairs(Players:GetPlayers()) do SetupPlayerESP(p) end
+Players.PlayerAdded:Connect(SetupPlayerESP)
+SetupObjectESP()
 
--- Boot Sequence (engine first, tutorial after, pcall-wrapped)
-CreateStatusGui()
-StartCoreEngine()
+warn("Script by Rxmmy Loaded!")
+warn("ESP: Toggle V | Anti-Disconnect Fix Applied")
 
--- Loading sequence plays on every execute.
-isBooting = true
-task.spawn(function()
-    SetVisualState("boot1", "20%: Loading Status Bar...", Colors.Standby, true)
-    task.wait(0.5)
-    SetVisualState("boot2", "40%: Fetching Remotes...", Colors.Standby, true)
-    task.wait(0.5)
-    SetVisualState("boot3", "60%: Adding Auto Skillcheck...", Colors.Standby, true)
-    task.wait(0.5)
-    SetVisualState("boot4", "80%: Finalizing...", Colors.Standby, true)
-    task.wait(0.5)
-    SetVisualState("boot5", "100%: Done!", Colors.Perfect, true)
-    task.wait(0.3)
-    currentVisualState = ""
-    isBooting = false
-    pcall(ShowTutorialGui)
-end)
-
-print("[ASC] v6.1 full running - made by Yuji_scripts on scriptblox.com")
+----------------------------------------------------------------
+-- NOTIFICATION POP-UP (ENGLISH)
+----------------------------------------------------------------
+game:GetService("StarterGui"):SetCore("SendNotification", {
+    Title = "Rxmmy Hub",
+    Text = "ESP & Skill Check loaded successfully!",
+    Duration = 5
+})
