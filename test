@@ -1,112 +1,105 @@
--- ESP final: Window (putih redup) + Pallet (kuning). Tanpa GUI, auto-execute.
+-- ESP Window: kotak putih abu transparan, tembus tembok. Tanpa GUI, auto-execute.
 
 local CFG = {
-    DEBUG = false,        -- true: cetak tiap objek yang ditandai ke konsol
-    DUMP_NEARBY = false,  -- true: cetak nama objek di sekitar karakter (untuk cari nama window asli)
-    DUMP_RADIUS = 400,
+    DEBUG = false,
+    MODE = "box",             -- "box" = kotak solid per part, "highlight" = isi + garis putih
 
-    Window = {
-        patterns = { "window", "vault" },   -- ASUMSI, belum diverifikasi
-        exclude  = { "glass", "curtain" },  -- ASUMSI
-        color = Color3.fromRGB(205, 210, 215),
-        fillTransparency = 0.85,
-        lineTransparency = 0.4,
-        lineThickness = 0.03,
-    },
+    patterns = { "window", "vault" },   -- ASUMSI, belum diverifikasi
+    exclude  = { "glass", "curtain" },  -- ASUMSI
 
-    Pallet = { -- sama seperti versi pertama
-        patterns = { "pallet" },
-        fill = Color3.fromRGB(255, 230, 0),
-        outline = Color3.fromRGB(255, 230, 0),
-        fillTransparency = 0.5,
-        outlineTransparency = 0,
-    },
+    color = Color3.fromRGB(215, 218, 222),
+    transparency = 0.55,      -- makin besar makin transparan
+    maxPartsPerModel = 30,
 }
 
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 
-if getgenv and getgenv().__ESP_FINAL_CLEANUP then
-    pcall(getgenv().__ESP_FINAL_CLEANUP)
+if getgenv and getgenv().__ESP_WINDOW_CLEANUP then
+    pcall(getgenv().__ESP_WINDOW_CLEANUP)
 end
 
 local container = Instance.new("Folder")
-container.Name = "ESP_Final"
+container.Name = "ESP_Window"
 if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end) then
     container.Parent = workspace
 end
 
-local trackedWindow, trackedPallet, conns = {}, {}, {}
+local tracked, conns = {}, {}   -- tracked[inst] = { objek adornment }
 
-local function matches(name, patterns, exclude)
+local function nameMatches(name)
     name = name:lower()
-    if exclude then
-        for _, x in ipairs(exclude) do
-            if name:find(x, 1, true) then return false end
-        end
+    for _, x in ipairs(CFG.exclude) do
+        if name:find(x, 1, true) then return false end
     end
-    for _, p in ipairs(patterns) do
+    for _, p in ipairs(CFG.patterns) do
         if name:find(p, 1, true) then return true end
     end
     return false
 end
 
-local function hasTrackedAncestor(inst, set)
+local function hasTrackedAncestor(inst)
     local p = inst.Parent
     while p and p ~= workspace do
-        if set[p] then return true end
+        if tracked[p] then return true end
         p = p.Parent
     end
     return false
 end
 
-local function isPlayerRelated(inst)
-    return Players:GetPlayerFromCharacter(inst) ~= nil
-        or inst:FindFirstAncestorOfClass("Players") ~= nil
+local function untrack(inst)
+    local list = tracked[inst]
+    if list then
+        tracked[inst] = nil
+        for _, o in ipairs(list) do o:Destroy() end
+    end
 end
 
-local function untrack(inst)
-    local a = trackedWindow[inst]
-    if a then trackedWindow[inst] = nil; a:Destroy() end
-    local b = trackedPallet[inst]
-    if b then trackedPallet[inst] = nil; b:Destroy() end
+local function boxFor(part)
+    local b = Instance.new("BoxHandleAdornment")
+    b.Adornee = part
+    b.Size = part.Size
+    b.Color3 = CFG.color
+    b.Transparency = CFG.transparency
+    b.AlwaysOnTop = true
+    b.ZIndex = 1
+    b.Parent = container
+    return b
 end
 
 local function track(inst)
-    if trackedWindow[inst] or trackedPallet[inst] then return end
+    if tracked[inst] then return end
     if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-    if inst:IsA("Terrain") or isPlayerRelated(inst) then return end
+    if inst:IsA("Terrain") or not nameMatches(inst.Name) then return end
+    if Players:GetPlayerFromCharacter(inst) or inst:FindFirstAncestorOfClass("Players") then return end
+    if hasTrackedAncestor(inst) then return end
 
-    -- Pallet (dicek lebih dulu agar tidak tertimpa pola window)
-    if matches(inst.Name, CFG.Pallet.patterns) and not hasTrackedAncestor(inst, trackedPallet) then
-        local t = CFG.Pallet
+    local list = {}
+    if CFG.MODE == "highlight" then
         local h = Instance.new("Highlight")
         h.Adornee = inst
-        h.FillColor = t.fill
-        h.OutlineColor = t.outline
-        h.FillTransparency = t.fillTransparency
-        h.OutlineTransparency = t.outlineTransparency
+        h.FillColor = CFG.color
+        h.OutlineColor = Color3.new(1, 1, 1)
+        h.FillTransparency = CFG.transparency
+        h.OutlineTransparency = 0
         h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         h.Parent = container
-        trackedPallet[inst] = h
-        if CFG.DEBUG then print("[ESP] pallet +", inst:GetFullName()) end
-        return
+        list[1] = h
+    else
+        if inst:IsA("BasePart") then
+            list[1] = boxFor(inst)
+        else
+            for _, d in ipairs(inst:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    list[#list + 1] = boxFor(d)
+                    if #list >= CFG.maxPartsPerModel then break end
+                end
+            end
+        end
     end
-
-    -- Window
-    local w = CFG.Window
-    if matches(inst.Name, w.patterns, w.exclude) and not hasTrackedAncestor(inst, trackedWindow) then
-        local s = Instance.new("SelectionBox")
-        s.Adornee = inst
-        s.Color3 = w.color
-        s.SurfaceColor3 = w.color
-        s.SurfaceTransparency = w.fillTransparency
-        s.Transparency = w.lineTransparency
-        s.LineThickness = w.lineThickness
-        s.Parent = container
-        trackedWindow[inst] = s
-        if CFG.DEBUG then print("[ESP] window +", inst:GetFullName(), inst.ClassName) end
-    end
+    if #list == 0 then return end
+    tracked[inst] = list
+    if CFG.DEBUG then print("[ESP_Window] +", inst:GetFullName(), inst.ClassName, #list) end
 end
 
 for _, d in ipairs(workspace:GetDescendants()) do track(d) end
@@ -115,42 +108,17 @@ table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
 task.spawn(function()
     while container.Parent do
-        for inst, o in pairs(trackedWindow) do
-            if not inst:IsDescendantOf(workspace) then trackedWindow[inst] = nil; o:Destroy() end
-        end
-        for inst, o in pairs(trackedPallet) do
-            if not inst:IsDescendantOf(workspace) then trackedPallet[inst] = nil; o:Destroy() end
+        for inst in pairs(tracked) do
+            if not inst:IsDescendantOf(workspace) then untrack(inst) end
         end
         task.wait(2)
     end
 end)
 
-if CFG.DUMP_NEARBY then
-    task.spawn(function()
-        local lp = Players.LocalPlayer
-        local char = lp.Character or lp.CharacterAdded:Wait()
-        local root = char:WaitForChild("HumanoidRootPart", 10)
-        if not root then return end
-        local seen = {}
-        for _, part in ipairs(workspace:GetPartBoundsInRadius(root.Position, CFG.DUMP_RADIUS)) do
-            if not part:IsDescendantOf(char) then
-                local m = part:FindFirstAncestorOfClass("Model")
-                local obj = m or part
-                local key = obj:GetFullName()
-                if not seen[key] then
-                    seen[key] = true
-                    print("[ESP][nearby]", key, obj.ClassName)
-                end
-            end
-        end
-    end)
-end
-
 if getgenv then
-    getgenv().__ESP_FINAL_CLEANUP = function()
+    getgenv().__ESP_WINDOW_CLEANUP = function()
         for _, c in ipairs(conns) do c:Disconnect() end
-        for inst in pairs(trackedWindow) do untrack(inst) end
-        for inst in pairs(trackedPallet) do untrack(inst) end
+        for inst in pairs(tracked) do untrack(inst) end
         container:Destroy()
     end
 end
