@@ -1,23 +1,23 @@
--- ESP Window: satu kotak putih abu di bagian bawah window saja. Tanpa GUI, auto-execute.
+-- ESP Window: satu kotak putih abu solid per window/vault, tanpa garis tepi. Tanpa GUI, auto-execute.
 
 local CFG = {
     DEBUG = false,
+    PROBE = true,           -- cetak + salin daftar objek dekat karakter sekali saat start
+    PROBE_RADIUS = 15,
 
-    patterns = { "window", "vault" },   -- ASUMSI, belum diverifikasi
-    exclude  = { "glass", "curtain" },  -- ASUMSI
+    patterns = { "window", "vault" },     -- ASUMSI
+    exclude  = { "glass", "curtain" },    -- ASUMSI
+    promptWords = { "vault", "window" },  -- ASUMSI: teks ProximityPrompt
 
     color = Color3.fromRGB(215, 218, 222),
     transparency = 0.25,
-    maxHeight = 3.5,     -- part lebih tinggi dari ini dibuang (tiang/panel atas)
-    maxPartSize = 12,    -- part dengan sisi lebih besar dari ini dibuang
+    maxDim = 12,            -- model dengan sisi lebih besar dari ini dianggap salah tangkap
 }
 
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 
-if getgenv and getgenv().__ESP_WINDOW_CLEANUP then
-    pcall(getgenv().__ESP_WINDOW_CLEANUP)
-end
+if getgenv and getgenv().__ESP_WINDOW_CLEANUP then pcall(getgenv().__ESP_WINDOW_CLEANUP) end
 
 local container = Instance.new("Folder")
 container.Name = "ESP_Window"
@@ -25,80 +25,78 @@ if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end)
     container.Parent = workspace
 end
 
-local tracked, conns = {}, {}   -- tracked[inst] = BoxHandleAdornment
-local alive = true
+local tracked, conns, alive = {}, {}, true
 
 local function nameMatches(name)
     name = name:lower()
-    for _, x in ipairs(CFG.exclude) do
-        if name:find(x, 1, true) then return false end
-    end
-    for _, p in ipairs(CFG.patterns) do
-        if name:find(p, 1, true) then return true end
-    end
+    for _, x in ipairs(CFG.exclude) do if name:find(x, 1, true) then return false end end
+    for _, p in ipairs(CFG.patterns) do if name:find(p, 1, true) then return true end end
     return false
 end
 
-local function hasTrackedAncestor(inst)
-    local p = inst.Parent
-    while p and p ~= workspace do
-        if tracked[p] then return true end
-        p = p.Parent
-    end
+local function promptMatches(prompt)
+    local t = ((prompt.ActionText or "") .. " " .. (prompt.ObjectText or "")):lower()
+    for _, w in ipairs(CFG.promptWords) do if t:find(w, 1, true) then return true end end
     return false
+end
+
+local function boundsOf(inst)
+    if inst:IsA("Model") then return inst:GetBoundingBox() end
+    return inst.CFrame, inst.Size
+end
+
+local function refPart(inst)
+    if inst:IsA("BasePart") then return inst end
+    return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
 end
 
 local function untrack(inst)
-    local b = tracked[inst]
-    if b then tracked[inst] = nil; b:Destroy() end
+    local e = tracked[inst]
+    if e then tracked[inst] = nil; e.box:Destroy() end
 end
 
-local function partOk(part)
-    local s = part.Size
-    return s.Y <= CFG.maxHeight and math.max(s.X, s.Y, s.Z) <= CFG.maxPartSize
-end
-
--- Pilih satu part terendah (berdasarkan posisi Y) yang lolos filter
-local function pickBottomPart(inst)
-    if inst:IsA("BasePart") then
-        return partOk(inst) and inst or nil
-    end
-    local best, bestY
-    for _, d in ipairs(inst:GetDescendants()) do
-        if d:IsA("BasePart") and partOk(d) then
-            local y = d.Position.Y
-            if not bestY or y < bestY then best, bestY = d, y end
-        end
-    end
-    return best
-end
-
-local function track(inst)
+local function track(inst, viaPrompt)
     if tracked[inst] then return end
-    if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-    if inst:IsA("Terrain") or not nameMatches(inst.Name) then return end
+    if not (inst:IsA("Model") or inst:IsA("BasePart")) or inst:IsA("Terrain") then return end
     if Players:GetPlayerFromCharacter(inst) or inst:FindFirstAncestorOfClass("Players") then return end
-    if hasTrackedAncestor(inst) then return end
+    for p = inst.Parent, nil do end
+    local a = inst.Parent
+    while a and a ~= workspace do if tracked[a] then return end; a = a.Parent end
 
-    local part = pickBottomPart(inst)
-    if not part then return end
+    local ref = refPart(inst)
+    if not ref then return end
+    local cf, size = boundsOf(inst)
+    if math.max(size.X, size.Y, size.Z) > CFG.maxDim then
+        if CFG.DEBUG then print("[ESP_Window] skip besar:", inst:GetFullName(), size) end
+        return
+    end
 
     local b = Instance.new("BoxHandleAdornment")
-    b.Adornee = part
-    b.Size = part.Size
+    b.Adornee = ref
+    b.CFrame = ref.CFrame:ToObjectSpace(cf)
+    b.Size = size
     b.Color3 = CFG.color
     b.Transparency = CFG.transparency
     b.AlwaysOnTop = true
     b.ZIndex = 1
     b.Parent = container
-    tracked[inst] = b
-    if CFG.DEBUG then
-        print("[ESP_Window] +", inst:GetFullName(), "->", part:GetFullName(), part.Size)
+    tracked[inst] = { box = b, ref = ref, model = inst }
+    if CFG.DEBUG then print("[ESP_Window] +", inst:GetFullName(), inst.ClassName, size, viaPrompt and "(prompt)" or "(nama)") end
+end
+
+local function consider(d)
+    if d:IsA("ProximityPrompt") then
+        if promptMatches(d) then
+            local m = d:FindFirstAncestorOfClass("Model") or d.Parent
+            if m and m ~= workspace then track(m, true) end
+        end
+    elseif nameMatches(d.Name) then
+        track(d, false)
     end
 end
 
-local function safeTrack(inst)
-    local ok, err = pcall(track, inst)
+local function safe(d)
+    local ok, err = pcall(consider, d)
     if not ok and CFG.DEBUG then warn("[ESP_Window] error:", err) end
 end
 
@@ -106,28 +104,55 @@ task.spawn(function()
     local n = 0
     for _, d in ipairs(workspace:GetDescendants()) do
         if not alive then return end
-        safeTrack(d)
+        safe(d)
         n += 1
         if n % 500 == 0 then task.wait() end
     end
 end)
-
-table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(safeTrack, d) end))
+table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(safe, d) end))
 table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
 task.spawn(function()
     while alive and container.Parent do
-        for inst, b in pairs(tracked) do
-            local part = b.Adornee
-            if not inst:IsDescendantOf(workspace) or not part or not part.Parent then
+        for inst, e in pairs(tracked) do
+            if not inst:IsDescendantOf(workspace) or not e.ref.Parent then
                 untrack(inst)
             else
-                b.Size = part.Size
+                local cf, size = boundsOf(inst)
+                e.box.CFrame = e.ref.CFrame:ToObjectSpace(cf)
+                e.box.Size = size
             end
         end
         task.wait(0.5)
     end
 end)
+
+if CFG.PROBE then
+    task.spawn(function()
+        local lp = Players.LocalPlayer
+        local char = lp.Character or lp.CharacterAdded:Wait()
+        local root = char:WaitForChild("HumanoidRootPart", 10)
+        if not root then return end
+        local seen, lines = {}, {}
+        for _, part in ipairs(workspace:GetPartBoundsInRadius(root.Position, CFG.PROBE_RADIUS)) do
+            if not part:IsDescendantOf(char) then
+                local m = part:FindFirstAncestorOfClass("Model") or part
+                local key = m:GetFullName()
+                if not seen[key] then
+                    seen[key] = true
+                    local ok, _, size = pcall(boundsOf, m)
+                    local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    lines[#lines + 1] = ("%s | %s | %s | prompt=%s"):format(
+                        key, m.ClassName, ok and tostring(size) or "?",
+                        prompt and ((prompt.ActionText or "") .. "/" .. (prompt.ObjectText or "")) or "none")
+                end
+            end
+        end
+        local out = table.concat(lines, "\n")
+        print("[ESP_Window][probe]\n" .. out)
+        if setclipboard then pcall(setclipboard, out) end
+    end)
+end
 
 if getgenv then
     getgenv().__ESP_WINDOW_CLEANUP = function()
