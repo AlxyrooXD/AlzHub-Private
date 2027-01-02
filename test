@@ -1,15 +1,15 @@
--- ESP Window: kotak putih abu transparan, tembus tembok. Tanpa GUI, auto-execute.
+-- ESP Window: kotak putih abu solid, tanpa garis tepi, tembus tembok. Tanpa GUI, auto-execute.
 
 local CFG = {
     DEBUG = false,
-    MODE = "box",             -- "box" = kotak solid per part, "highlight" = isi + garis putih
 
     patterns = { "window", "vault" },   -- ASUMSI, belum diverifikasi
     exclude  = { "glass", "curtain" },  -- ASUMSI
 
     color = Color3.fromRGB(215, 218, 222),
-    transparency = 0.55,      -- makin besar makin transparan
-    maxPartsPerModel = 30,
+    transparency = 0.25,       -- 0 = pekat penuh, makin besar makin tembus
+    maxPartsPerModel = 12,
+    maxPartSize = 12,          -- part dengan sisi lebih besar dari ini dilewati
 }
 
 local Players = game:GetService("Players")
@@ -25,7 +25,8 @@ if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end)
     container.Parent = workspace
 end
 
-local tracked, conns = {}, {}   -- tracked[inst] = { objek adornment }
+local tracked, conns = {}, {}
+local alive = true
 
 local function nameMatches(name)
     name = name:lower()
@@ -55,6 +56,11 @@ local function untrack(inst)
     end
 end
 
+local function sizeOk(part)
+    local s = part.Size
+    return math.max(s.X, s.Y, s.Z) <= CFG.maxPartSize
+end
+
 local function boxFor(part)
     local b = Instance.new("BoxHandleAdornment")
     b.Adornee = part
@@ -75,25 +81,13 @@ local function track(inst)
     if hasTrackedAncestor(inst) then return end
 
     local list = {}
-    if CFG.MODE == "highlight" then
-        local h = Instance.new("Highlight")
-        h.Adornee = inst
-        h.FillColor = CFG.color
-        h.OutlineColor = Color3.new(1, 1, 1)
-        h.FillTransparency = CFG.transparency
-        h.OutlineTransparency = 0
-        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        h.Parent = container
-        list[1] = h
+    if inst:IsA("BasePart") then
+        if sizeOk(inst) then list[1] = boxFor(inst) end
     else
-        if inst:IsA("BasePart") then
-            list[1] = boxFor(inst)
-        else
-            for _, d in ipairs(inst:GetDescendants()) do
-                if d:IsA("BasePart") then
-                    list[#list + 1] = boxFor(d)
-                    if #list >= CFG.maxPartsPerModel then break end
-                end
+        for _, d in ipairs(inst:GetDescendants()) do
+            if d:IsA("BasePart") and sizeOk(d) then
+                list[#list + 1] = boxFor(d)
+                if #list >= CFG.maxPartsPerModel then break end
             end
         end
     end
@@ -102,21 +96,52 @@ local function track(inst)
     if CFG.DEBUG then print("[ESP_Window] +", inst:GetFullName(), inst.ClassName, #list) end
 end
 
-for _, d in ipairs(workspace:GetDescendants()) do track(d) end
-table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(track, d) end))
+local function safeTrack(inst)
+    local ok, err = pcall(track, inst)
+    if not ok and CFG.DEBUG then warn("[ESP_Window] error:", err) end
+end
+
+-- Pemindaian awal per batch agar tidak freeze
+task.spawn(function()
+    local n = 0
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if not alive then return end
+        safeTrack(d)
+        n += 1
+        if n % 500 == 0 then task.wait() end
+    end
+end)
+
+table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(safeTrack, d) end))
 table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
+-- Sinkron ukuran dan bersihkan kotak yatim
 task.spawn(function()
-    while container.Parent do
-        for inst in pairs(tracked) do
-            if not inst:IsDescendantOf(workspace) then untrack(inst) end
+    while alive and container.Parent do
+        for inst, list in pairs(tracked) do
+            if not inst:IsDescendantOf(workspace) then
+                untrack(inst)
+            else
+                for i = #list, 1, -1 do
+                    local b = list[i]
+                    local part = b.Adornee
+                    if part and part.Parent then
+                        b.Size = part.Size
+                    else
+                        b:Destroy()
+                        table.remove(list, i)
+                    end
+                end
+                if #list == 0 then tracked[inst] = nil end
+            end
         end
-        task.wait(2)
+        task.wait(0.5)
     end
 end)
 
 if getgenv then
     getgenv().__ESP_WINDOW_CLEANUP = function()
+        alive = false
         for _, c in ipairs(conns) do c:Disconnect() end
         for inst in pairs(tracked) do untrack(inst) end
         container:Destroy()
