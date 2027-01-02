@@ -1,4 +1,4 @@
--- ESP Window: kotak putih abu solid, tanpa garis tepi, tembus tembok. Tanpa GUI, auto-execute.
+-- ESP Window: satu kotak putih abu di bagian bawah window saja. Tanpa GUI, auto-execute.
 
 local CFG = {
     DEBUG = false,
@@ -7,9 +7,9 @@ local CFG = {
     exclude  = { "glass", "curtain" },  -- ASUMSI
 
     color = Color3.fromRGB(215, 218, 222),
-    transparency = 0.25,       -- 0 = pekat penuh, makin besar makin tembus
-    maxPartsPerModel = 12,
-    maxPartSize = 12,          -- part dengan sisi lebih besar dari ini dilewati
+    transparency = 0.25,
+    maxHeight = 3.5,     -- part lebih tinggi dari ini dibuang (tiang/panel atas)
+    maxPartSize = 12,    -- part dengan sisi lebih besar dari ini dibuang
 }
 
 local Players = game:GetService("Players")
@@ -25,7 +25,7 @@ if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end)
     container.Parent = workspace
 end
 
-local tracked, conns = {}, {}
+local tracked, conns = {}, {}   -- tracked[inst] = BoxHandleAdornment
 local alive = true
 
 local function nameMatches(name)
@@ -49,28 +49,28 @@ local function hasTrackedAncestor(inst)
 end
 
 local function untrack(inst)
-    local list = tracked[inst]
-    if list then
-        tracked[inst] = nil
-        for _, o in ipairs(list) do o:Destroy() end
-    end
+    local b = tracked[inst]
+    if b then tracked[inst] = nil; b:Destroy() end
 end
 
-local function sizeOk(part)
+local function partOk(part)
     local s = part.Size
-    return math.max(s.X, s.Y, s.Z) <= CFG.maxPartSize
+    return s.Y <= CFG.maxHeight and math.max(s.X, s.Y, s.Z) <= CFG.maxPartSize
 end
 
-local function boxFor(part)
-    local b = Instance.new("BoxHandleAdornment")
-    b.Adornee = part
-    b.Size = part.Size
-    b.Color3 = CFG.color
-    b.Transparency = CFG.transparency
-    b.AlwaysOnTop = true
-    b.ZIndex = 1
-    b.Parent = container
-    return b
+-- Pilih satu part terendah (berdasarkan posisi Y) yang lolos filter
+local function pickBottomPart(inst)
+    if inst:IsA("BasePart") then
+        return partOk(inst) and inst or nil
+    end
+    local best, bestY
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("BasePart") and partOk(d) then
+            local y = d.Position.Y
+            if not bestY or y < bestY then best, bestY = d, y end
+        end
+    end
+    return best
 end
 
 local function track(inst)
@@ -80,20 +80,21 @@ local function track(inst)
     if Players:GetPlayerFromCharacter(inst) or inst:FindFirstAncestorOfClass("Players") then return end
     if hasTrackedAncestor(inst) then return end
 
-    local list = {}
-    if inst:IsA("BasePart") then
-        if sizeOk(inst) then list[1] = boxFor(inst) end
-    else
-        for _, d in ipairs(inst:GetDescendants()) do
-            if d:IsA("BasePart") and sizeOk(d) then
-                list[#list + 1] = boxFor(d)
-                if #list >= CFG.maxPartsPerModel then break end
-            end
-        end
+    local part = pickBottomPart(inst)
+    if not part then return end
+
+    local b = Instance.new("BoxHandleAdornment")
+    b.Adornee = part
+    b.Size = part.Size
+    b.Color3 = CFG.color
+    b.Transparency = CFG.transparency
+    b.AlwaysOnTop = true
+    b.ZIndex = 1
+    b.Parent = container
+    tracked[inst] = b
+    if CFG.DEBUG then
+        print("[ESP_Window] +", inst:GetFullName(), "->", part:GetFullName(), part.Size)
     end
-    if #list == 0 then return end
-    tracked[inst] = list
-    if CFG.DEBUG then print("[ESP_Window] +", inst:GetFullName(), inst.ClassName, #list) end
 end
 
 local function safeTrack(inst)
@@ -101,7 +102,6 @@ local function safeTrack(inst)
     if not ok and CFG.DEBUG then warn("[ESP_Window] error:", err) end
 end
 
--- Pemindaian awal per batch agar tidak freeze
 task.spawn(function()
     local n = 0
     for _, d in ipairs(workspace:GetDescendants()) do
@@ -115,24 +115,14 @@ end)
 table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(safeTrack, d) end))
 table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
--- Sinkron ukuran dan bersihkan kotak yatim
 task.spawn(function()
     while alive and container.Parent do
-        for inst, list in pairs(tracked) do
-            if not inst:IsDescendantOf(workspace) then
+        for inst, b in pairs(tracked) do
+            local part = b.Adornee
+            if not inst:IsDescendantOf(workspace) or not part or not part.Parent then
                 untrack(inst)
             else
-                for i = #list, 1, -1 do
-                    local b = list[i]
-                    local part = b.Adornee
-                    if part and part.Parent then
-                        b.Size = part.Size
-                    else
-                        b:Destroy()
-                        table.remove(list, i)
-                    end
-                end
-                if #list == 0 then tracked[inst] = nil end
+                b.Size = part.Size
             end
         end
         task.wait(0.5)
