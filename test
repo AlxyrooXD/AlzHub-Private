@@ -1,105 +1,196 @@
--- Custom Sound Skill Check Generator (auto execute, tanpa menu)
-if not game:IsLoaded() then game.Loaded:Wait() end
+-- sound_skillcheck_mute.lua
+-- Violence District: mute semua suara asli, hanya mainkan suara Skill Check kustom
 
-local SoundService = game:GetService("SoundService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = true -- ubah ke true kalau ada suara yang belum terganti
-
-local CUSTOM = {
-	warning = "rbxassetid://107669413064125",
-	great   = "rbxassetid://103481222408203",
-	success = "rbxassetid://89961522841935",
-	fail    = "rbxassetid://95902560937600",
+-- ============================================
+-- ID SUARA KUSTOM
+-- ============================================
+local SOUND_IDS = {
+    warning = "rbxassetid://107669413064125",
+    great   = "rbxassetid://103481222408203",
+    success = "rbxassetid://89961522841935",
+    fail    = "rbxassetid://95902560937600",
 }
 
-local KEYWORDS = {
-	great   = {"great", "perfect", "bonus"},
-	success = {"success", "good", "hit"},
-	fail    = {"fail", "miss", "explo", "bad"},
-	warning = {"warn", "alert", "start", "appear", "notify"},
-}
+local VOLUME = 1.0
+local COOLDOWN = 0.12
 
-local function isSkillCheck(sound)
-	local path = sound:GetFullName():lower()
-	return path:find("skill") or path:find("check")
+-- ============================================
+-- BAGIAN 1: MUTE SEMUA SUARA ASLI
+-- ============================================
+local mutedSounds = {}
+local muteConnections = {}
+
+local function muteSound(sound)
+    if mutedSounds[sound] then return end
+    mutedSounds[sound] = true
+
+    pcall(function()
+        sound.Volume = 0
+        sound.Playing = false
+    end)
+
+    -- Cegah game mengembalikan volume
+    if not muteConnections[sound] then
+        muteConnections[sound] = {
+            sound:GetPropertyChangedSignal("Volume"):Connect(function()
+                if sound.Volume > 0 then
+                    pcall(function() sound.Volume = 0 end)
+                end
+            end),
+            sound:GetPropertyChangedSignal("Playing"):Connect(function()
+                if sound.Playing then
+                    pcall(function() sound.Playing = false end)
+                end
+            end),
+        }
+    end
 end
 
-local function classify(sound)
-	if not isSkillCheck(sound) then return nil end
-	local name = sound.Name:lower()
-	for kind, words in pairs(KEYWORDS) do
-		for _, w in ipairs(words) do
-			if name:find(w, 1, true) then return kind end
-		end
-	end
-	return nil
+local function scanAndMute(instance)
+    pcall(function()
+        for _, obj in ipairs(instance:GetDescendants()) do
+            if obj:IsA("Sound") then
+                muteSound(obj)
+            end
+        end
+    end)
 end
 
-local handled = setmetatable({}, {__mode = "k"})
-
-local function hook(sound)
-	if not sound:IsA("Sound") or handled[sound] then return end
-	handled[sound] = true
-
-	local function apply()
-		local kind = classify(sound)
-		if DEBUG and isSkillCheck(sound) then
-			print("[SkillCheckSound]", sound:GetFullName(), "->", kind or "tidak dikenali")
-		end
-		if kind and sound.SoundId ~= CUSTOM[kind] then
-			sound.SoundId = CUSTOM[kind]
-			return true
-		end
-		return false
-	end
-
-	apply()
-	sound.Played:Connect(function()
-		if apply() then
-			sound:Stop()
-			sound:Play()
-		end
-	end)
+-- Mute semua layanan utama
+for _, svc in ipairs({
+    game:GetService("Workspace"),
+    game:GetService("Players"),
+    game:GetService("ReplicatedStorage"),
+    game:GetService("ReplicatedFirst"),
+    game:GetService("StarterGui"),
+    game:GetService("StarterPlayer"),
+    game:GetService("Lighting"),
+}) do
+    scanAndMute(svc)
 end
 
-local function watch(container)
-	for _, d in ipairs(container:GetDescendants()) do hook(d) end
-	container.DescendantAdded:Connect(hook)
-end
+-- Pantau Sound yang baru ditambahkan
+game.DescendantAdded:Connect(function(obj)
+    if obj:IsA("Sound") then
+        task.wait(0.05) -- tunggu sebentar untuk memastikan sudah diinisialisasi
+        muteSound(obj)
+    end
+end)
 
-local lp = Players.LocalPlayer
-watch(workspace)
-watch(SoundService)
-watch(ReplicatedStorage)
-watch(lp:WaitForChild("PlayerGui"))
-pcall(function() watch(lp:WaitForChild("PlayerScripts", 5)) end)
-
--- Notifikasi teks kanan bawah
+-- Loop berkala untuk memastikan tidak ada yang terlewat
 task.spawn(function()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "SkillCheckNotif"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.Parent = lp:WaitForChild("PlayerGui")
+    while true do
+        task.wait(2)
+        for _, svc in ipairs({
+            game:GetService("Workspace"),
+            game:GetService("Players"),
+            game:GetService("ReplicatedStorage"),
+        }) do
+            scanAndMute(svc)
+        end
+    end
+end)
 
-	local label = Instance.new("TextLabel")
-	label.AnchorPoint = Vector2.new(1, 1)
-	label.Position = UDim2.new(1, -16, 1, -16)
-	label.Size = UDim2.fromOffset(260, 30)
-	label.BackgroundTransparency = 1
-	label.Text = "Skill Check Sound aktif"
-	label.TextColor3 = Color3.fromRGB(90, 255, 120)
-	label.TextStrokeTransparency = 0.5
-	label.Font = Enum.Font.GothamBold
-	label.TextSize = 16
-	label.TextXAlignment = Enum.TextXAlignment.Right
-	label.Parent = gui
+-- ============================================
+-- BAGIAN 2: SUARA SKILL CHECK KUSTOM
+-- ============================================
+local soundPool = {}
+local lastPlay = 0
 
-	task.wait(4)
-	TweenService:Create(label, TweenInfo.new(0.6), {TextTransparency = 1, TextStrokeTransparency = 1}):Play()
-	task.wait(0.7)
-	gui:Destroy()
+local function playSound(zone)
+    local now = tick()
+    if now - lastPlay < COOLDOWN then return end
+    lastPlay = now
+
+    local assetId = SOUND_IDS[zone]
+    if not assetId then return end
+
+    local sound = table.remove(soundPool) or Instance.new("Sound")
+    sound.SoundId = assetId
+    sound.Volume = VOLUME
+    sound.Parent = workspace
+    sound:Play()
+
+    sound.Ended:Once(function()
+        sound.Parent = nil
+        table.insert(soundPool, sound)
+    end)
+end
+
+-- ============================================
+-- DETEKSI SKILL CHECK (heuristik, perlu penyesuaian nama objek)
+-- ============================================
+local function findSkillCheck()
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return nil end
+    for _, obj in ipairs(gui:GetDescendants()) do
+        local name = obj.Name:lower()
+        if name:find("skillcheck") or name:find("skill_check") then
+            return obj
+        end
+    end
+    return nil
+end
+
+local function getNeedle(skillCheckObj)
+    for _, obj in ipairs(skillCheckObj:GetDescendants()) do
+        if obj:IsA("ImageLabel") or obj:IsA("Frame") then
+            local name = obj.Name:lower()
+            if name:find("needle") or name:find("pointer") or name:find("arrow") then
+                return obj
+            end
+        end
+    end
+    return nil
+end
+
+local activeSC = nil
+local lastAngle = nil
+local played = false
+local warned = false
+
+RunService.RenderStepped:Connect(function()
+    local sc = findSkillCheck()
+
+    if sc and not activeSC then
+        activeSC = sc
+        lastAngle = nil
+        played = false
+        warned = false
+    elseif not sc and activeSC then
+        if not played and warned then
+            playSound("fail")
+        end
+        activeSC = nil
+        lastAngle = nil
+        played = false
+        warned = false
+    end
+
+    if activeSC then
+        local needle = getNeedle(activeSC)
+        if needle then
+            local angle = needle.Rotation
+            if lastAngle and math.abs(angle - lastAngle) < 0.3 and not played then
+                played = true
+                if angle >= 0 and angle <= 25 then
+                    playSound("great")
+                elseif angle > 25 and angle <= 55 then
+                    playSound("success")
+                else
+                    playSound("fail")
+                end
+            end
+            lastAngle = angle
+        end
+
+        if not warned then
+            playSound("warning")
+            warned = true
+        end
+    end
 end)
