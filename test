@@ -1,23 +1,26 @@
--- ESP Window / Vault (putih, tembus tembok, tanpa GUI)
+-- ESP Window / Vault (kotak putih, tembus tembok, tanpa GUI)
 -- Game: Violence District
 
 do
     local CONFIG = {
-        -- ASUMSI: nama instance belum dikonfirmasi dari game-nya. Cocokkan dengan Dex.
-        -- Cocok kalau nama instance (lowercase) mengandung salah satu string di bawah.
-        NamePatterns = { "window", "vault" },
+        -- ASUMSI: nama belum dikonfirmasi dari game. Cocok kalau nama (lowercase) mengandung string ini.
+        NamePatterns    = { "window", "vault" },
+        ExcludePatterns = {},          -- isi nama yang salah sasaran, mis. { "wall", "roof" }
 
-        Color               = Color3.fromRGB(255, 255, 255),
-        FillTransparency    = 0.75,
-        OutlineTransparency = 0,
+        -- BELUM DIKALIBRASI: dimensi terbesar (studs) yang masih dianggap window/vault.
+        MinDimension = 0.5,
+        MaxDimension = 12,
 
-        Debug = false, -- true: print nama + path instance yang cocok
+        Color        = Color3.fromRGB(255, 255, 255),
+        Transparency = 0.6,            -- 0 = solid, 1 = hilang
+        Padding      = Vector3.new(0.2, 0.2, 0.2), -- kotak dibesarkan sedikit biar gak z-fight
+
+        DumpNames = true,              -- rangkum nama yang cocok ke clipboard / print
     }
 
-    local Players = game:GetService("Players")
     local CoreGui = game:GetService("CoreGui")
 
-    local tracked = {} -- [Instance] = Highlight
+    local tracked = {} -- [Instance] = BoxHandleAdornment
 
     local function getGuiParent()
         local ok, hui = pcall(function() return gethui and gethui() end)
@@ -27,14 +30,31 @@ do
 
     local guiParent = getGuiParent()
 
-    local function matchesPattern(name)
+    local function containsAny(name, patterns)
         local lower = string.lower(name)
-        for _, pattern in ipairs(CONFIG.NamePatterns) do
-            if string.find(lower, pattern, 1, true) then
+        for _, pattern in ipairs(patterns) do
+            if string.find(lower, string.lower(pattern), 1, true) then
                 return true
             end
         end
         return false
+    end
+
+    -- Mengembalikan: part pegangan (Adornee), CFrame offset relatif ke part itu, ukuran kotak.
+    local function getBox(inst)
+        if inst:IsA("BasePart") then
+            return inst, CFrame.new(), inst.Size
+        end
+        local anchor = inst:FindFirstChildWhichIsA("BasePart", true)
+        if not anchor then return nil end
+        local ok, boxCFrame, boxSize = pcall(function() return inst:GetBoundingBox() end)
+        if not ok then return nil end
+        return anchor, anchor.CFrame:ToObjectSpace(boxCFrame), boxSize
+    end
+
+    local function passesSize(size)
+        local largest = math.max(size.X, size.Y, size.Z)
+        return largest >= CONFIG.MinDimension and largest <= CONFIG.MaxDimension
     end
 
     local function isCharacterPart(inst)
@@ -58,40 +78,82 @@ do
     end
 
     local function untrack(inst)
-        local hl = tracked[inst]
-        if hl then
+        local box = tracked[inst]
+        if box then
             tracked[inst] = nil
-            hl:Destroy()
+            box:Destroy()
+        end
+    end
+
+    local dumpRows = {} -- [name] = { class, count, kept, size, path }
+
+    local function record(inst, size, kept)
+        if not CONFIG.DumpNames then return end
+        local row = dumpRows[inst.Name]
+        if not row then
+            row = {
+                class = inst.ClassName,
+                count = 0,
+                kept  = 0,
+                size  = size and string.format("%.1fx%.1fx%.1f", size.X, size.Y, size.Z) or "?",
+                path  = inst:GetFullName(),
+            }
+            dumpRows[inst.Name] = row
+        end
+        row.count += 1
+        if kept then row.kept += 1 end
+    end
+
+    local function flushDump()
+        local lines = { "name | class | count | kept | exampleSize | examplePath" }
+        for name, row in pairs(dumpRows) do
+            lines[#lines + 1] = string.format("%s | %s | %d | %d | %s | %s",
+                name, row.class, row.count, row.kept, row.size, row.path)
+        end
+        local text = table.concat(lines, "\n")
+        local copied = false
+        if setclipboard then
+            copied = pcall(setclipboard, text)
+        end
+        if not copied then
+            print(text)
         end
     end
 
     local function track(inst)
         if tracked[inst] then return end
         if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-        if not matchesPattern(inst.Name) then return end
+        if not containsAny(inst.Name, CONFIG.NamePatterns) then return end
+        if containsAny(inst.Name, CONFIG.ExcludePatterns) then return end
         if isCharacterPart(inst) then return end
         if hasTrackedAncestor(inst) then return end
 
-        local hl = Instance.new("Highlight")
-        hl.Name = "ESP_WindowVault"
-        hl.Adornee = inst
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.FillColor = CONFIG.Color
-        hl.OutlineColor = CONFIG.Color
-        hl.FillTransparency = CONFIG.FillTransparency
-        hl.OutlineTransparency = CONFIG.OutlineTransparency
-        hl.Parent = guiParent
+        local anchor, offset, size = getBox(inst)
+        local ok = anchor ~= nil and passesSize(size)
+        record(inst, size, ok)
+        if not ok then return end
 
-        tracked[inst] = hl
+        local box = Instance.new("BoxHandleAdornment")
+        box.Name = "ESP_WindowVault"
+        box.Adornee = anchor
+        box.CFrame = offset
+        box.Size = size + CONFIG.Padding
+        box.AlwaysOnTop = true
+        box.ZIndex = 1
+        box.Color3 = CONFIG.Color
+        box.Transparency = CONFIG.Transparency
+        box.Parent = guiParent
+
+        tracked[inst] = box
         inst.Destroying:Connect(function() untrack(inst) end)
-
-        if CONFIG.Debug then
-            print("[ESP Window/Vault]", inst.ClassName, inst:GetFullName())
-        end
     end
 
     for _, inst in ipairs(workspace:GetDescendants()) do
         track(inst)
+    end
+
+    if CONFIG.DumpNames then
+        flushDump()
     end
 
     workspace.DescendantAdded:Connect(track)
