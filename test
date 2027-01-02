@@ -1,164 +1,208 @@
--- ESP Window: satu kotak putih abu solid per window/vault, tanpa garis tepi. Tanpa GUI, auto-execute.
-
-local CFG = {
-    DEBUG = false,
-    PROBE = true,           -- cetak + salin daftar objek dekat karakter sekali saat start
-    PROBE_RADIUS = 15,
-
-    patterns = { "window", "vault" },     -- ASUMSI
-    exclude  = { "glass", "curtain" },    -- ASUMSI
-    promptWords = { "vault", "window" },  -- ASUMSI: teks ProximityPrompt
-
-    color = Color3.fromRGB(215, 218, 222),
-    transparency = 0.25,
-    maxDim = 12,            -- model dengan sisi lebih besar dari ini dianggap salah tangkap
-}
-
 local Players = game:GetService("Players")
-local CoreGui = game:GetService("CoreGui")
+local PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
-if getgenv and getgenv().__ESP_WINDOW_CLEANUP then pcall(getgenv().__ESP_WINDOW_CLEANUP) end
+-- Buat Frame Utama (Window/Vault)
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "EspWindow"
+mainFrame.Size = UDim2.new(0.3, 0, 0.5, 0) -- 30% lebar layar, 50% tinggi
+mainFrame.Position = UDim2.new(0.35, 0, 0.25, 0) -- Posisi di tengah
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+mainFrame.BackgroundTransparency = 0.1
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = PlayerGui
 
-local container = Instance.new("Folder")
-container.Name = "ESP_Window"
-if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end) then
-    container.Parent = workspace
+-- Corner untuk sudut membulat
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+-- Border (opsional)
+local border = Instance.new("UIStroke")
+border.Color = Color3.fromRGB(0, 150, 255)
+border.Thickness = 1
+border.Transparency = 0.2
+border.Parent = mainFrame
+
+-- Buat Frame Judul (Title Bar)
+local titleFrame = Instance.new("Frame")
+titleFrame.Name = "TitleBar"
+titleFrame.Size = UDim2.new(1, 0, 0, 40)
+titleFrame.Position = UDim2.new(0, 0, 0, 0)
+titleFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+titleFrame.BackgroundTransparency = 0
+titleFrame.BorderSizePixel = 0
+titleFrame.Parent = mainFrame
+
+-- Judul Teks
+local titleText = Instance.new("TextLabel")
+titleText.Name = "TitleText"
+titleText.Size = UDim2.new(1, 0, 1, 0)
+titleText.Position = UDim2.new(0, 0, 0, 0)
+titleText.BackgroundTransparency = 1
+titleText.Text = "ESP VAULT"
+titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.TextSize = 18
+titleText.Font = Enum.Font.GothamBold
+titleText.Parent = titleFrame
+
+-- Tombol Minimize
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Name = "MinimizeBtn"
+minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
+minimizeBtn.Position = UDim2.new(1, -35, 0.5, -15)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+minimizeBtn.Text = "_"
+minimizeBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+minimizeBtn.TextSize = 16
+minimizeBtn.Parent = titleFrame
+
+-- Tombol Close
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseBtn"
+closeBtn.Size = UDim2.new(0, 30, 0, 30)
+closeBtn.Position = UDim2.new(1, -70, 0.5, -15)
+closeBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+closeBtn.TextSize = 16
+closeBtn.Parent = titleFrame
+
+-- Buat Frame Konten
+local contentFrame = Instance.new("Frame")
+contentFrame.Name = "ContentFrame"
+contentFrame.Size = UDim2.new(1, -10, 1, -50)
+contentFrame.Position = UDim2.new(0.05, 0, 0, 40)
+contentFrame.BackgroundTransparency = 1
+contentFrame.BorderSizePixel = 0
+contentFrame.Parent = mainFrame
+
+-- Scroll Frame untuk konten
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "ScrollFrame"
+scrollFrame.Size = UDim2.new(1, 0, 1, 0)
+scrollFrame.Position = UDim2.new(0, 0, 0, 0)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = 5
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 150, 255)
+scrollFrame.Parent = contentFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Padding = UDim.new(0, 10)
+listLayout.Parent = scrollFrame
+
+-- Fungsi untuk membuat tombol toggle
+local function createToggleButton(name, defaultState)
+	local btn = Instance.new("Frame")
+	btn.Name = name .. "_Toggle"
+	btn.Size = UDim2.new(1, -10, 0, 40)
+	btn.LayoutOrder = 1
+	btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+	btn.Parent = scrollFrame
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = btn
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.Size = UDim2.new(0.5, 0, 1, 0)
+	label.Position = UDim2.new(0.05, 0, 0, 0)
+	label.BackgroundTransparency = 1
+	label.Text = name
+	label.TextColor3 = Color3.fromRGB(200, 200, 200)
+	label.TextSize = 14
+	label.Font = Enum.Font.Gotham
+	label.Parent = btn
+
+	local toggle = Instance.new("TextButton")
+	toggle.Name = "ToggleBtn"
+	toggle.Size = UDim2.new(0, 60, 0, 24)
+	toggle.Position = UDim2.new(1, -70, 0.5, -12)
+	toggle.BackgroundColor3 = defaultState and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 60)
+	toggle.Text = defaultState and "ON" or "OFF"
+	toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggle.TextSize = 12
+	toggle.Parent = btn
+
+	local toggleCorner = Instance.new("UICorner")
+	toggleCorner.CornerRadius = UDim.new(0, 4)
+	toggleCorner.Parent = toggle
+
+	local isOn = defaultState
+	toggle.MouseButton1Click:Connect(function()
+		isOn = not isOn
+		toggle.BackgroundColor3 = isOn and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(60, 60, 60)
+		toggle.Text = isOn and "ON" or "OFF"
+		print(name .. " di-toggle: " .. (isOn and "ON" or "OFF"))
+	end)
+
+	return btn
 end
 
-local tracked, conns, alive = {}, {}, true
+-- Contoh tombol toggle
+createToggleButton("ESP Players", true)
+createToggleButton("ESP Items", false)
+createToggleButton("ESP Weapons", true)
+createToggleButton("BoxESP", false)
+createToggleButton("Chams", true)
 
-local function nameMatches(name)
-    name = name:lower()
-    for _, x in ipairs(CFG.exclude) do if name:find(x, 1, true) then return false end end
-    for _, p in ipairs(CFG.patterns) do if name:find(p, 1, true) then return true end end
-    return false
-end
-
-local function promptMatches(prompt)
-    local t = ((prompt.ActionText or "") .. " " .. (prompt.ObjectText or "")):lower()
-    for _, w in ipairs(CFG.promptWords) do if t:find(w, 1, true) then return true end end
-    return false
-end
-
-local function boundsOf(inst)
-    if inst:IsA("Model") then return inst:GetBoundingBox() end
-    return inst.CFrame, inst.Size
-end
-
-local function refPart(inst)
-    if inst:IsA("BasePart") then return inst end
-    return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
-end
-
-local function untrack(inst)
-    local e = tracked[inst]
-    if e then tracked[inst] = nil; e.box:Destroy() end
-end
-
-local function track(inst, viaPrompt)
-    if tracked[inst] then return end
-    if not (inst:IsA("Model") or inst:IsA("BasePart")) or inst:IsA("Terrain") then return end
-    if Players:GetPlayerFromCharacter(inst) or inst:FindFirstAncestorOfClass("Players") then return end
-    for p = inst.Parent, nil do end
-    local a = inst.Parent
-    while a and a ~= workspace do if tracked[a] then return end; a = a.Parent end
-
-    local ref = refPart(inst)
-    if not ref then return end
-    local cf, size = boundsOf(inst)
-    if math.max(size.X, size.Y, size.Z) > CFG.maxDim then
-        if CFG.DEBUG then print("[ESP_Window] skip besar:", inst:GetFullName(), size) end
-        return
-    end
-
-    local b = Instance.new("BoxHandleAdornment")
-    b.Adornee = ref
-    b.CFrame = ref.CFrame:ToObjectSpace(cf)
-    b.Size = size
-    b.Color3 = CFG.color
-    b.Transparency = CFG.transparency
-    b.AlwaysOnTop = true
-    b.ZIndex = 1
-    b.Parent = container
-    tracked[inst] = { box = b, ref = ref, model = inst }
-    if CFG.DEBUG then print("[ESP_Window] +", inst:GetFullName(), inst.ClassName, size, viaPrompt and "(prompt)" or "(nama)") end
-end
-
-local function consider(d)
-    if d:IsA("ProximityPrompt") then
-        if promptMatches(d) then
-            local m = d:FindFirstAncestorOfClass("Model") or d.Parent
-            if m and m ~= workspace then track(m, true) end
-        end
-    elseif nameMatches(d.Name) then
-        track(d, false)
-    end
-end
-
-local function safe(d)
-    local ok, err = pcall(consider, d)
-    if not ok and CFG.DEBUG then warn("[ESP_Window] error:", err) end
-end
-
-task.spawn(function()
-    local n = 0
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if not alive then return end
-        safe(d)
-        n += 1
-        if n % 500 == 0 then task.wait() end
-    end
+-- Fungsi tombol Minimize
+local isMinimized = false
+minimizeBtn.MouseButton1Click:Connect(function()
+	isMinimized = not isMinimized
+	if isMinimized then
+		contentFrame.Visible = false
+		mainFrame.Size = UDim2.new(0.3, 0, 0, 40)
+	else
+		contentFrame.Visible = true
+		mainFrame.Size = UDim2.new(0.3, 0, 0.5, 0)
+	end
 end)
-table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(safe, d) end))
-table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
-task.spawn(function()
-    while alive and container.Parent do
-        for inst, e in pairs(tracked) do
-            if not inst:IsDescendantOf(workspace) or not e.ref.Parent then
-                untrack(inst)
-            else
-                local cf, size = boundsOf(inst)
-                e.box.CFrame = e.ref.CFrame:ToObjectSpace(cf)
-                e.box.Size = size
-            end
-        end
-        task.wait(0.5)
-    end
+-- Fungsi tombol Close
+closeBtn.MouseButton1Click:Connect(function()
+	mainFrame:Destroy()
+	print("ESP Window ditutup")
 end)
 
-if CFG.PROBE then
-    task.spawn(function()
-        local lp = Players.LocalPlayer
-        local char = lp.Character or lp.CharacterAdded:Wait()
-        local root = char:WaitForChild("HumanoidRootPart", 10)
-        if not root then return end
-        local seen, lines = {}, {}
-        for _, part in ipairs(workspace:GetPartBoundsInRadius(root.Position, CFG.PROBE_RADIUS)) do
-            if not part:IsDescendantOf(char) then
-                local m = part:FindFirstAncestorOfClass("Model") or part
-                local key = m:GetFullName()
-                if not seen[key] then
-                    seen[key] = true
-                    local ok, _, size = pcall(boundsOf, m)
-                    local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
-                    lines[#lines + 1] = ("%s | %s | %s | prompt=%s"):format(
-                        key, m.ClassName, ok and tostring(size) or "?",
-                        prompt and ((prompt.ActionText or "") .. "/" .. (prompt.ObjectText or "")) or "none")
-                end
-            end
-        end
-        local out = table.concat(lines, "\n")
-        print("[ESP_Window][probe]\n" .. out)
-        if setclipboard then pcall(setclipboard, out) end
-    end)
+-- Fungsi drag window
+local dragging
+local dragInput
+local dragStart
+local startPos
+
+function update(input)
+	local delta = input.Position - dragStart
+	mainFrame.Position = UDim2.new(startPos.X, startPos.XOffset + delta.X, startPos.Y, startPos.YOffset + delta.Y)
 end
 
-if getgenv then
-    getgenv().__ESP_WINDOW_CLEANUP = function()
-        alive = false
-        for _, c in ipairs(conns) do c:Disconnect() end
-        for inst in pairs(tracked) do untrack(inst) end
-        container:Destroy()
-    end
-end
+titleFrame.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainFrame.Position
+
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+titleFrame.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+	if dragging then
+		dragInput.Changed:Connect(function()
+			if dragInput.UserInputState == Enum.UserInputState.Changed then
+				update(dragInput)
+			end
+		end)
+	end
+end)
+
+print("ESP Window berhasil dibuka")
