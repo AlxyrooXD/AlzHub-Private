@@ -1,218 +1,98 @@
--- =========================================================
--- AUTO EXECUTE SCRIPT FOR VIOLENT DISTRICT (No GUI)
--- =========================================================
+-- ESP Window / Vault (putih, tembus tembok, tanpa GUI)
+-- Game: Violence District
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local Player = Players.LocalPlayer
-local Character = Player.Character or Player.CharacterAdded:Wait()
-local Humanoid = Character:WaitForChild("Humanoid")
-local CharacterModel = Character
+do
+    local CONFIG = {
+        -- ASUMSI: nama instance belum dikonfirmasi dari game-nya. Cocokkan dengan Dex.
+        -- Cocok kalau nama instance (lowercase) mengandung salah satu string di bawah.
+        NamePatterns = { "window", "vault" },
 
--- ==========================================
--- KONFIGURASI (UBAH DI SINI SESUAI KEINGINAN)
--- ==========================================
-local CONFIG = {
-	AutoFire = true,          -- Nyalakan tembakan otomatis
-	AutoReload = true,        -- Auto reload saat peluru habis
-	AutoWalk = true,          -- Auto jalan ke posisi target
-	TargetPosition = Vector3.new(0, 50, 0), -- Ubah sesuai posisi terbaik di map (X, Y, Z)
-	FireDelay = 0.1,          -- Jeda antar tembakan (detik)
-	RoundDuration = 120,      -- Durasi maksimal satu ronde (detik)
-	EnableDebug = true,       -- Tulis log di output untuk debug
-}
+        Color               = Color3.fromRGB(255, 255, 255),
+        FillTransparency    = 0.75,
+        OutlineTransparency = 0,
 
--- ==========================================
--- UTILITAS / FUNCTIONS
--- ==========================================
-local function printDebug(msg)
-	if CONFIG.EnableDebug then
-		print("[AutoVD] " .. tostring(msg))
-	end
+        Debug = false, -- true: print nama + path instance yang cocok
+    }
+
+    local Players = game:GetService("Players")
+    local CoreGui = game:GetService("CoreGui")
+
+    local tracked = {} -- [Instance] = Highlight
+
+    local function getGuiParent()
+        local ok, hui = pcall(function() return gethui and gethui() end)
+        if ok and hui then return hui end
+        return CoreGui
+    end
+
+    local guiParent = getGuiParent()
+
+    local function matchesPattern(name)
+        local lower = string.lower(name)
+        for _, pattern in ipairs(CONFIG.NamePatterns) do
+            if string.find(lower, pattern, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function isCharacterPart(inst)
+        local model = inst:FindFirstAncestorOfClass("Model")
+        while model do
+            if model:FindFirstChildOfClass("Humanoid") then
+                return true
+            end
+            model = model:FindFirstAncestorOfClass("Model")
+        end
+        return false
+    end
+
+    local function hasTrackedAncestor(inst)
+        local parent = inst.Parent
+        while parent and parent ~= workspace do
+            if tracked[parent] then return true end
+            parent = parent.Parent
+        end
+        return false
+    end
+
+    local function untrack(inst)
+        local hl = tracked[inst]
+        if hl then
+            tracked[inst] = nil
+            hl:Destroy()
+        end
+    end
+
+    local function track(inst)
+        if tracked[inst] then return end
+        if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
+        if not matchesPattern(inst.Name) then return end
+        if isCharacterPart(inst) then return end
+        if hasTrackedAncestor(inst) then return end
+
+        local hl = Instance.new("Highlight")
+        hl.Name = "ESP_WindowVault"
+        hl.Adornee = inst
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.FillColor = CONFIG.Color
+        hl.OutlineColor = CONFIG.Color
+        hl.FillTransparency = CONFIG.FillTransparency
+        hl.OutlineTransparency = CONFIG.OutlineTransparency
+        hl.Parent = guiParent
+
+        tracked[inst] = hl
+        inst.Destroying:Connect(function() untrack(inst) end)
+
+        if CONFIG.Debug then
+            print("[ESP Window/Vault]", inst.ClassName, inst:GetFullName())
+        end
+    end
+
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        track(inst)
+    end
+
+    workspace.DescendantAdded:Connect(track)
 end
-
--- Fungsi untuk mendapatkan remote events (cari otomatis jika nama berubah)
-local function findRemote(name)
-	local found = nil
-	-- Cari di ReplicatedStorage
-	for _, v in pairs(ReplicatedStorage:GetDescendants()) do
-		if v:IsA("RemoteEvent") and v.Name:lower() == name:lower() then
-			found = v
-			break
-		end
-	end
-	return found
-end
-
--- Remote events umum di Violent District (nama bisa sedikit berbeda, ini tebakan umum)
-local remoteJoin = findRemote("JoinGame") or findRemote("StartGame")
-local remoteFire = findRemote("Fire") or findRemote("Shoot") or findRemote("FireBullet")
-local remoteReload = findRemote("Reload")
-local remoteWalkTo = findRemote("WalkTo") or findRemote("MoveTo")
-
--- Jika remote tidak ditemukan, coba cari berdasarkan pattern
-if not remoteFire then
-	for _, v in pairs(ReplicatedStorage:GetDescendants()) do
-		if v:IsA("RemoteEvent") and (v.Name:find("fire", 1, true) or v.Name:find("shoot", 1, true)) then
-			remoteFire = v
-			break
-		end
-	end
-end
-
-printDebug("Script dimuat. Remote Fire: " .. (remoteFire and remoteFire.Name or "Not Found"))
-printDebug("Remote Reload: " .. (remoteReload and remoteReload.Name or "Not Found"))
-
--- ==========================================
--- LOGIKA UTAMA
--- ==========================================
-
-local function waitForCharacter()
-	local char = Player.Character or Player.CharacterAdded:Wait()
-	local humanoid = char:WaitForChild("Humanoid")
-	printDebug("Karakter terdeteksi: " .. char.Name)
-	return char, humanoid
-end
-
-local function findBestSpawnOrPosition()
-	-- Coba cari model bernama "SpawnLocation" atau "StartPoint"
-	local spawnFound = false
-	for _, v in pairs(workspace:GetDescendants()) do
-		if v:IsA("SpawnLocation") or v.Name == "StartPoint" or v.Name == "Spawn" then
-			CONFIG.TargetPosition = v.Position
-			printDebug("Spawn point ditemukan di: " .. tostring(v.Position))
-			spawnFound = true
-			break
-		end
-	end
-	if not spawnFound then
-		printDebug("Spawn tidak ditemukan, menggunakan default target position.")
-	end
-end
-
-local function autoWalkLoop()
-	if not CONFIG.AutoWalk then return end
-	-- Berjalan terus ke posisi target jika belum dekat
-	local function onRun()
-		local char = Player.Character
-		if not char then return end
-		local humanoid = char:FindFirstChild("Humanoid")
-		if not humanoid or humanoid.Health <= 0 then return end
-		
-		local currentPos = char:GetPivot().Position
-		local targetPos = CONFIG.TargetPosition
-		
-		-- Jika jarak lebih dari 5 stud, jalan ke sana
-		if (currentPos - targetPos).Magnitude > 5 then
-			humanoid:MoveTo(targetPos)
-		else
-			-- Sudah dekat, stop atau idle
-			humanoid:MoveTo(char:GetPivot().Position)
-		end
-	end
-	RunService.Heartbeat:Connect(onRun)
-end
-
-local function autoFireLoop()
-	if not CONFIG.AutoFire then return end
-	if not remoteFire then
-		printDebug("Remote Fire tidak ditemukan, auto-fire dinonaktifkan.")
-		return
-	end
-
-	task.spawn(function()
-		while do -- Loop utama
-			-- Cek jika masih hidup
-			local char = Player.Character
-			if not char then
-				task.wait(1)
-				continue
-			end
-			local humanoid = char:FindFirstChild("Humanoid")
-			if not humanoid or humanoid.Health <= 0 then
-				task.wait(1)
-				continue
-			end
-
-			-- Simulasi: Tembak!
-			-- Biasanya remote Fire perlu parameter seperti "Target" atau "Vector"
-			-- Di sini kita kirim sinyal kosong atau vektor ke depan
-			local tool = char:FindFirstChildOfClass("Tool")
-			if tool then
-				-- Kirim remote event
-				-- Catatan: Sesuaikan parameter jika error
-				pcall(function()
-					remoteFire:FireServer()
-					-- Atau jika butuh parameter:
-					-- remoteFire:FireServer(char:GetPivot().CFrame.LookVector * 100)
-				end)
-				
-				printDebug("Fire event dikirim.")
-			end
-			
-			task.wait(CONFIG.FireDelay)
-		end
-	end)
-end
-
-local function autoReloadLoop()
-	if not CONFIG.AutoReload then return end
-	if not remoteReload then
-		printDebug("Remote Reload tidak ditemukan, auto-reload dinonaktifkan.")
-		return
-	end
-
-	task.spawn(function()
-		while do
-			local char = Player.Character
-			if not char then
-				task.wait(1)
-				continue
-			end
-			local tool = char:FindFirstChildOfClass("Tool")
-			if tool then
-				-- Cek attribute atau property amunisi
-				local ammo = tool:GetAttribute("Ammo") or tool:GetAttribute("CurrentAmmo") or 30
-				if ammo <= 5 then -- Reload jika sisa <= 5
-					pcall(function()
-						remoteReload:FireServer()
-					end)
-					printDebug("Reload event dikirim.")
-					task.wait(1.5) -- Jeda reload
-				end
-			end
-			task.wait(0.5)
-		end
-	end)
-end
-
--- ==========================================
--- INISIALISASI
--- ==========================================
-
--- Tunggu karakter muncul
-local char, humanoid = waitForCharacter()
-
--- Temukan posisi terbaik
-findBestSpawnOrPosition()
-
--- Mulai loop auto-walk
-autoWalkLoop()
-
--- Mulai loop auto-fire
-autoFireLoop()
-
--- Mulai loop auto-reload
-autoReloadLoop()
-
--- Log awal
-printDebug("========================================")
-printDebug("AUTO EXECUTE VIOLENT DISTRICT: ACTIVE")
-printDebug("Target Position: " .. tostring(CONFIG.TargetPosition))
-printDebug("Auto Fire: " .. tostring(CONFIG.AutoFire))
-printDebug("Auto Reload: " .. tostring(CONFIG.AutoReload))
-printDebug("========================================")
-
--- Jika karakter mati, script tetap berjalan (karena task.spawn loop)
--- Saat respawn, loop akan otomatis menyesuaikan karena checking Player.Character
