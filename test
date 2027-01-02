@@ -1,268 +1,156 @@
--- PalletWindowESP.lua
--- ESP palet dan window/vault (Roblox). Tanpa GUI, aman untuk autoexec.
--- Belum dijalankan di mana pun.
+-- ESP final: Window (putih redup) + Pallet (kuning). Tanpa GUI, auto-execute.
 
-if not game:IsLoaded() then game.Loaded:Wait() end
+local CFG = {
+    DEBUG = false,        -- true: cetak tiap objek yang ditandai ke konsol
+    DUMP_NEARBY = false,  -- true: cetak nama objek di sekitar karakter (untuk cari nama window asli)
+    DUMP_RADIUS = 400,
 
-local Players = game:GetService("Players")
-while not Players.LocalPlayer do task.wait() end
-local RunService = game:GetService("RunService")
-local CoreGui = game:GetService("CoreGui")
+    Window = {
+        patterns = { "window", "vault" },   -- ASUMSI, belum diverifikasi
+        exclude  = { "glass", "curtain" },  -- ASUMSI
+        color = Color3.fromRGB(205, 210, 215),
+        fillTransparency = 0.85,
+        lineTransparency = 0.4,
+        lineThickness = 0.03,
+    },
 
-local env = (getgenv and getgenv()) or _G
-if env.PalletWindowESP then pcall(env.PalletWindowESP.Stop) end
-
-local Config = {
-    -- Nama KOSONG = belum diketahui. Isi dari output DumpNearby().
-    -- Dibandingkan tanpa peduli huruf besar/kecil dengan Instance.Name.
-    Pallet = { Names = {}, Color = Color3.fromRGB(255, 170, 0), Label = "Palet" },
-    Window = { Names = {}, Color = Color3.fromRGB(0, 200, 255), Label = "Window" },
-
-    MatchMode = "exact",      -- "exact" atau "contains"
-    MaxHighlights = 28,       -- Roblox membatasi Highlight yang dirender, jaga di bawah 31
-    MaxDistance = 400,        -- studs
-    UpdateInterval = 0.1,     -- detik
-    DumpRadius = 25,          -- studs, dipakai DumpNearby()
+    Pallet = { -- sama seperti versi pertama
+        patterns = { "pallet" },
+        fill = Color3.fromRGB(255, 230, 0),
+        outline = Color3.fromRGB(255, 230, 0),
+        fillTransparency = 0.5,
+        outlineTransparency = 0,
+    },
 }
 
----------------------------------------------------------------- helpers
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
 
-local function guiParent()
-    local ok, ui = pcall(function() return gethui and gethui() end)
-    if ok and ui then return ui end
-    local okCore = pcall(function() return CoreGui.Name end)
-    if okCore then return CoreGui end
-    return Players.LocalPlayer:WaitForChild("PlayerGui")
+if getgenv and getgenv().__ESP_FINAL_CLEANUP then
+    pcall(getgenv().__ESP_FINAL_CLEANUP)
 end
 
 local container = Instance.new("Folder")
-container.Name = "PalletWindowESP"
-container.Parent = guiParent()
-
-local function buildLookup(names)
-    local set, count = {}, 0
-    for _, n in ipairs(names) do
-        set[string.lower(n)] = true
-        count += 1
-    end
-    return set, count
+container.Name = "ESP_Final"
+if not pcall(function() container.Parent = (gethui and gethui()) or CoreGui end) then
+    container.Parent = workspace
 end
 
-local lookups = {}
-for kind, cfg in pairs({ Pallet = Config.Pallet, Window = Config.Window }) do
-    local set, count = buildLookup(cfg.Names)
-    lookups[kind] = { set = set, count = count }
-    if count == 0 then
-        warn(("[ESP] nama %s BELUM DIISI, fitur mati. Jalankan DumpNearby() di dekatnya."):format(kind))
-    end
-end
+local trackedWindow, trackedPallet, conns = {}, {}, {}
 
-local function matchKind(name)
-    local lowered = string.lower(name)
-    for kind, lk in pairs(lookups) do
-        if lk.count > 0 then
-            if Config.MatchMode == "exact" then
-                if lk.set[lowered] then return kind end
-            else
-                for candidate in pairs(lk.set) do
-                    if string.find(lowered, candidate, 1, true) then return kind end
-                end
-            end
+local function matches(name, patterns, exclude)
+    name = name:lower()
+    if exclude then
+        for _, x in ipairs(exclude) do
+            if name:find(x, 1, true) then return false end
         end
     end
-    return nil
-end
-
-local function anchorPart(inst)
-    if inst:IsA("BasePart") then return inst end
-    if inst:IsA("Model") then
-        return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+    for _, p in ipairs(patterns) do
+        if name:find(p, 1, true) then return true end
     end
-    return nil
+    return false
 end
 
----------------------------------------------------------------- tracking
-
-local tracked = {}  -- [Instance] = { kind, part, gui, label, highlight }
-
-local function hasTrackedAncestor(inst)
+local function hasTrackedAncestor(inst, set)
     local p = inst.Parent
     while p and p ~= workspace do
-        if tracked[p] then return true end
+        if set[p] then return true end
         p = p.Parent
     end
     return false
 end
 
+local function isPlayerRelated(inst)
+    return Players:GetPlayerFromCharacter(inst) ~= nil
+        or inst:FindFirstAncestorOfClass("Players") ~= nil
+end
+
 local function untrack(inst)
-    local entry = tracked[inst]
-    if not entry then return end
-    tracked[inst] = nil
-    if entry.gui then entry.gui:Destroy() end
-    if entry.highlight then entry.highlight:Destroy() end
+    local a = trackedWindow[inst]
+    if a then trackedWindow[inst] = nil; a:Destroy() end
+    local b = trackedPallet[inst]
+    if b then trackedPallet[inst] = nil; b:Destroy() end
 end
 
 local function track(inst)
-    if tracked[inst] then return end
+    if trackedWindow[inst] or trackedPallet[inst] then return end
     if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-    local kind = matchKind(inst.Name)
-    if not kind or hasTrackedAncestor(inst) then return end
+    if inst:IsA("Terrain") or isPlayerRelated(inst) then return end
 
-    local part = anchorPart(inst)
-    if not part then return end
+    -- Pallet (dicek lebih dulu agar tidak tertimpa pola window)
+    if matches(inst.Name, CFG.Pallet.patterns) and not hasTrackedAncestor(inst, trackedPallet) then
+        local t = CFG.Pallet
+        local h = Instance.new("Highlight")
+        h.Adornee = inst
+        h.FillColor = t.fill
+        h.OutlineColor = t.outline
+        h.FillTransparency = t.fillTransparency
+        h.OutlineTransparency = t.outlineTransparency
+        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        h.Parent = container
+        trackedPallet[inst] = h
+        if CFG.DEBUG then print("[ESP] pallet +", inst:GetFullName()) end
+        return
+    end
 
-    local cfg = Config[kind]
-
-    local gui = Instance.new("BillboardGui")
-    gui.Adornee = part
-    gui.AlwaysOnTop = true
-    gui.Size = UDim2.fromOffset(120, 30)
-    gui.StudsOffset = Vector3.new(0, 2, 0)
-    gui.Parent = container
-
-    local label = Instance.new("TextLabel")
-    label.BackgroundTransparency = 1
-    label.Size = UDim2.fromScale(1, 1)
-    label.TextColor3 = cfg.Color
-    label.TextStrokeTransparency = 0.3
-    label.TextScaled = true
-    label.Font = Enum.Font.GothamBold
-    label.Text = cfg.Label
-    label.Parent = gui
-
-    local highlight = Instance.new("Highlight")
-    highlight.Adornee = inst
-    highlight.FillColor = cfg.Color
-    highlight.OutlineColor = cfg.Color
-    highlight.FillTransparency = 0.6
-    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    highlight.Enabled = false
-    highlight.Parent = container
-
-    tracked[inst] = { kind = kind, part = part, gui = gui, label = label, highlight = highlight }
-
-    inst.Destroying:Connect(function() untrack(inst) end)
-end
-
-local function scan(root)
-    track(root)
-    for _, d in ipairs(root:GetDescendants()) do
-        track(d)
+    -- Window
+    local w = CFG.Window
+    if matches(inst.Name, w.patterns, w.exclude) and not hasTrackedAncestor(inst, trackedWindow) then
+        local s = Instance.new("SelectionBox")
+        s.Adornee = inst
+        s.Color3 = w.color
+        s.SurfaceColor3 = w.color
+        s.SurfaceTransparency = w.fillTransparency
+        s.Transparency = w.lineTransparency
+        s.LineThickness = w.lineThickness
+        s.Parent = container
+        trackedWindow[inst] = s
+        if CFG.DEBUG then print("[ESP] window +", inst:GetFullName(), inst.ClassName) end
     end
 end
 
-scan(workspace)
-local addedConn = workspace.DescendantAdded:Connect(track)
+for _, d in ipairs(workspace:GetDescendants()) do track(d) end
+table.insert(conns, workspace.DescendantAdded:Connect(function(d) task.defer(track, d) end))
+table.insert(conns, workspace.DescendantRemoving:Connect(untrack))
 
----------------------------------------------------------------- refresh
-
-local function originPosition()
-    local char = Players.LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if root then return root.Position end
-    local cam = workspace.CurrentCamera
-    return cam and cam.CFrame.Position or nil
-end
-
-local elapsed = 0
-local heartbeat = RunService.Heartbeat:Connect(function(dt)
-    elapsed += dt
-    if elapsed < Config.UpdateInterval then return end
-    elapsed = 0
-
-    local origin = originPosition()
-    if not origin then return end
-
-    local visible = {}
-    for inst, e in pairs(tracked) do
-        if not e.part.Parent then
-            untrack(inst)
-        else
-            local pos = e.part.Position
-            if pos.X == pos.X and pos.Y == pos.Y and pos.Z == pos.Z then  -- jaga NaN
-                local dist = (pos - origin).Magnitude
-                if dist <= Config.MaxDistance then
-                    e.gui.Enabled = true
-                    e.label.Text = ("%s [%d]"):format(Config[e.kind].Label, math.floor(dist + 0.5))
-                    table.insert(visible, { entry = e, dist = dist })
-                else
-                    e.gui.Enabled = false
-                    e.highlight.Enabled = false
-                end
-            end
+task.spawn(function()
+    while container.Parent do
+        for inst, o in pairs(trackedWindow) do
+            if not inst:IsDescendantOf(workspace) then trackedWindow[inst] = nil; o:Destroy() end
         end
-    end
-
-    table.sort(visible, function(a, b) return a.dist < b.dist end)
-    for i, v in ipairs(visible) do
-        v.entry.highlight.Enabled = i <= Config.MaxHighlights
+        for inst, o in pairs(trackedPallet) do
+            if not inst:IsDescendantOf(workspace) then trackedPallet[inst] = nil; o:Destroy() end
+        end
+        task.wait(2)
     end
 end)
 
----------------------------------------------------------------- discovery
-
-local function fullName(inst)
-    local ok, result = pcall(function() return inst:GetFullName() end)
-    return ok and result or inst.Name
-end
-
--- Berdiri di samping satu palet atau window, lalu jalankan DumpNearby().
-local function DumpNearby(radius)
-    radius = radius or Config.DumpRadius
-    local origin = originPosition()
-    if not origin then warn("[ESP] karakter/kamera belum ada") return end
-
-    local params = OverlapParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { Players.LocalPlayer.Character }
-
-    local parts = workspace:GetPartBoundsInRadius(origin, radius, params)
-    local seen, rows = {}, {}
-    for _, part in ipairs(parts) do
-        local model = part:FindFirstAncestorOfClass("Model")
-        local target = (model and model ~= workspace) and model or part
-        if not seen[target] then
-            seen[target] = true
-            local d = (part.Position - origin).Magnitude
-            table.insert(rows, {
-                d = d,
-                text = ("%s | %s | %s | dist %.1f"):format(target.ClassName, target.Name, fullName(target), d),
-            })
-        end
-    end
-    table.sort(rows, function(a, b) return a.d < b.d end)
-    print(("[ESP] %d kandidat dalam %d studs:"):format(#rows, radius))
-    for _, r in ipairs(rows) do print(r.text) end
-end
-
--- Daftar objek di Workspace yang punya Highlight (outline hijau di screenshot
--- mungkin Highlight, asumsi belum diverifikasi).
-local function DumpHighlighted()
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("Highlight") then
-            local target = d.Adornee or d.Parent
-            print("[ESP] Highlight pada:", target and fullName(target) or "nil")
-        end
-    end
-end
-
-local function Stop()
-    addedConn:Disconnect()
-    heartbeat:Disconnect()
-    for inst in pairs(tracked) do untrack(inst) end
-    container:Destroy()
-end
-
-env.PalletWindowESP = { Stop = Stop, DumpNearby = DumpNearby, DumpHighlighted = DumpHighlighted, Config = Config }
-
--- Auto dump hanya selama nama belum diisi.
-if lookups.Pallet.count == 0 or lookups.Window.count == 0 then
+if CFG.DUMP_NEARBY then
     task.spawn(function()
-        for round = 1, 4 do
-            task.wait(15)
-            print(("[ESP] auto dump %d/4"):format(round))
-            DumpNearby()
+        local lp = Players.LocalPlayer
+        local char = lp.Character or lp.CharacterAdded:Wait()
+        local root = char:WaitForChild("HumanoidRootPart", 10)
+        if not root then return end
+        local seen = {}
+        for _, part in ipairs(workspace:GetPartBoundsInRadius(root.Position, CFG.DUMP_RADIUS)) do
+            if not part:IsDescendantOf(char) then
+                local m = part:FindFirstAncestorOfClass("Model")
+                local obj = m or part
+                local key = obj:GetFullName()
+                if not seen[key] then
+                    seen[key] = true
+                    print("[ESP][nearby]", key, obj.ClassName)
+                end
+            end
         end
     end)
 end
-print("[ESP] loaded")
+
+if getgenv then
+    getgenv().__ESP_FINAL_CLEANUP = function()
+        for _, c in ipairs(conns) do c:Disconnect() end
+        for inst in pairs(trackedWindow) do untrack(inst) end
+        for inst in pairs(trackedPallet) do untrack(inst) end
+        container:Destroy()
+    end
+end
