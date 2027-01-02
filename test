@@ -1,4 +1,4 @@
--- Violence District Moonwalk + GUI + Overlay Toggle (final, mandiri, tanpa loadstring)
+-- Violence District Moonwalk AUTO + GUI + Overlay Toggle (final, mandiri)
 -- LocalScript -> StarterPlayerScripts
 
 local Players = game:GetService("Players")
@@ -11,12 +11,18 @@ local hum = char:WaitForChild("Humanoid")
 local hrp = char:WaitForChild("HumanoidRootPart")
 
 local aktif = false
+local auto = false
 local yawDasar = 0
 local yawSekarang = 0
 local batasPutar = 40
 local kecepatanPutar = 500
 local kecepatanBalik = 500
 local kiri, kanan = false, false
+
+-- Auto moonwalk
+local autoArah = 1
+local autoJeda = 0
+local autoInterval = 0.35
 
 -- ===== GUI =====
 local gui = Instance.new("ScreenGui")
@@ -26,7 +32,7 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = LP:WaitForChild("PlayerGui")
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 240, 0, 190)
+frame.Size = UDim2.new(0, 240, 0, 230)
 frame.Position = UDim2.new(0, 20, 0, 20)
 frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
 frame.BorderSizePixel = 0
@@ -146,20 +152,96 @@ buatSlider("Batas Putar", 58, 10, 120, batasPutar, function(v) batasPutar = v en
 buatSlider("Kecepatan Putar", 100, 100, 1500, kecepatanPutar, function(v) kecepatanPutar = v end)
 buatSlider("Kecepatan Balik", 142, 100, 1500, kecepatanBalik, function(v) kecepatanBalik = v end)
 
+-- Tombol AUTO
+local autoBtn = Instance.new("TextButton")
+autoBtn.Size = UDim2.new(0.5, -12, 0, 28)
+autoBtn.Position = UDim2.new(0, 8, 1, -70)
+autoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+autoBtn.BorderSizePixel = 0
+autoBtn.Text = "AUTO (T)"
+autoBtn.TextColor3 = Color3.fromRGB(230, 230, 235)
+autoBtn.Font = Enum.Font.GothamBold
+autoBtn.TextSize = 11
+autoBtn.Parent = frame
+
+local autoCorner = Instance.new("UICorner")
+autoCorner.CornerRadius = UDim.new(0, 6)
+autoCorner.Parent = autoBtn
+
+-- Tombol TOGGLE
 local tombol = Instance.new("TextButton")
-tombol.Size = UDim2.new(1, -16, 0, 28)
-tombol.Position = UDim2.new(0, 8, 1, -36)
+tombol.Size = UDim2.new(0.5, -12, 0, 28)
+tombol.Position = UDim2.new(0.5, 4, 1, -70)
 tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 tombol.BorderSizePixel = 0
 tombol.Text = "TOGGLE (R)"
 tombol.TextColor3 = Color3.fromRGB(230, 230, 235)
 tombol.Font = Enum.Font.GothamBold
-tombol.TextSize = 12
+tombol.TextSize = 11
 tombol.Parent = frame
 
 local tombolCorner = Instance.new("UICorner")
 tombolCorner.CornerRadius = UDim.new(0, 6)
 tombolCorner.Parent = tombol
+
+-- Slider interval auto
+local autoLabel = Instance.new("TextLabel")
+autoLabel.Size = UDim2.new(1, -16, 0, 14)
+autoLabel.Position = UDim2.new(0, 8, 1, -36)
+autoLabel.BackgroundTransparency = 1
+autoLabel.Text = "Interval Auto: " .. autoInterval
+autoLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
+autoLabel.TextXAlignment = Enum.TextXAlignment.Left
+autoLabel.Font = Enum.Font.Gotham
+autoLabel.TextSize = 11
+autoLabel.Parent = frame
+
+local autoBar = Instance.new("Frame")
+autoBar.Size = UDim2.new(1, -16, 0, 6)
+autoBar.Position = UDim2.new(0, 8, 1, -20)
+autoBar.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+autoBar.BorderSizePixel = 0
+autoBar.Parent = frame
+
+local autoBarCorner = Instance.new("UICorner")
+autoBarCorner.CornerRadius = UDim.new(0, 3)
+autoBarCorner.Parent = autoBar
+
+local autoFill = Instance.new("Frame")
+autoFill.Size = UDim2.new(0.5, 0, 1, 0)
+autoFill.BackgroundColor3 = Color3.fromRGB(90, 160, 255)
+autoFill.BorderSizePixel = 0
+autoFill.Parent = autoBar
+
+local autoFillCorner = Instance.new("UICorner")
+autoFillCorner.CornerRadius = UDim.new(0, 3)
+autoFillCorner.Parent = autoFill
+
+local autoDragging = false
+local function updateAutoInterval(input)
+    local pos = math.clamp((input.Position.X - autoBar.AbsolutePosition.X) / autoBar.AbsoluteSize.X, 0, 1)
+    local val = 0.1 + pos * 1.9
+    autoFill.Size = UDim2.new(pos, 0, 1, 0)
+    autoLabel.Text = "Interval Auto: " .. string.format("%.2f", val)
+    autoInterval = val
+end
+
+autoBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        autoDragging = true
+        updateAutoInterval(input)
+    end
+end)
+autoBar.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        autoDragging = false
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if autoDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        updateAutoInterval(input)
+    end
+end)
 
 -- ===== Overlay mini =====
 local mini = Instance.new("TextButton")
@@ -212,33 +294,65 @@ local function setYaw(cf, yaw)
     return CFrame.new(cf.Position) * CFrame.Angles(0, math.rad(yaw), 0)
 end
 
+local function setStatus()
+    if auto then
+        status.Text = "AUTO"
+        status.TextColor3 = Color3.fromRGB(90, 160, 255)
+    elseif aktif then
+        status.Text = "ON"
+        status.TextColor3 = Color3.fromRGB(90, 220, 140)
+    else
+        status.Text = "OFF"
+        status.TextColor3 = Color3.fromRGB(150, 150, 160)
+    end
+end
+
 local function toggle()
     aktif = not aktif
     if aktif then
         hum.AutoRotate = false
         yawDasar = ambilYaw(hrp.CFrame)
         yawSekarang = yawDasar
-        status.Text = "ON"
-        status.TextColor3 = Color3.fromRGB(90, 220, 140)
         tombol.BackgroundColor3 = Color3.fromRGB(50, 90, 70)
     else
         hum.AutoRotate = true
-        status.Text = "OFF"
-        status.TextColor3 = Color3.fromRGB(150, 150, 160)
         tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
     end
+    setStatus()
+end
+
+local function toggleAuto()
+    auto = not auto
+    if auto then
+        aktif = true
+        hum.AutoRotate = false
+        yawDasar = ambilYaw(hrp.CFrame)
+        yawSekarang = yawDasar
+        autoJeda = 0
+        autoArah = 1
+        autoBtn.BackgroundColor3 = Color3.fromRGB(50, 70, 110)
+        tombol.BackgroundColor3 = Color3.fromRGB(50, 90, 70)
+    else
+        autoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+        kiri = false
+        kanan = false
+    end
+    setStatus()
 end
 
 tombol.MouseButton1Click:Connect(toggle)
+autoBtn.MouseButton1Click:Connect(toggleAuto)
 
 UIS.InputBegan:Connect(function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.Q then
-        kiri = true
+        if not auto then kiri = true end
     elseif input.KeyCode == Enum.KeyCode.E then
-        kanan = true
+        if not auto then kanan = true end
     elseif input.KeyCode == Enum.KeyCode.R then
         toggle()
+    elseif input.KeyCode == Enum.KeyCode.T then
+        toggleAuto()
     elseif input.KeyCode == Enum.KeyCode.F2 then
         setOverlay(not overlayTerbuka)
     end
@@ -257,10 +371,11 @@ LP.CharacterAdded:Connect(function(c)
     hum = c:WaitForChild("Humanoid")
     hrp = c:WaitForChild("HumanoidRootPart")
     aktif = false
+    auto = false
     hum.AutoRotate = true
-    status.Text = "OFF"
-    status.TextColor3 = Color3.fromRGB(150, 150, 160)
+    autoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
     tombol.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+    setStatus()
 end)
 
 RunService.RenderStepped:Connect(function(dt)
@@ -268,8 +383,17 @@ RunService.RenderStepped:Connect(function(dt)
     if hum.Health <= 0 then return end
 
     local arah = 0
-    if kiri then arah = -1 end
-    if kanan then arah = 1 end
+    if auto then
+        autoJeda = autoJeda + dt
+        if autoJeda >= autoInterval then
+            autoJeda = 0
+            autoArah = -autoArah
+        end
+        arah = autoArah
+    else
+        if kiri then arah = -1 end
+        if kanan then arah = 1 end
+    end
 
     if arah ~= 0 then
         yawSekarang = yawSekarang + arah * kecepatanPutar * dt
